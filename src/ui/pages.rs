@@ -150,15 +150,6 @@ impl Ui {
             (1, _) => ("يسجل الآن".into(), th.red),
             _ => ("يسجل الشاشات".into(), th.red),
         };
-        let w = self.g().width(&text, SMALL.bold()) + 46.0;
-        r.left(16.0);
-        let mut chip = r.left(w).middle(w, 32.0);
-        self.g().fill(chip, 16.0, th.panel);
-        let dot = chip.right(32.0);
-        self.g().circle(dot.x + 15.0, dot.y + 16.0, 8.0, fade(c, 0.25));
-        self.g().circle(dot.x + 15.0, dot.y + 16.0, 4.0, c);
-        self.label(chip.pad(4.0, 0.0), &text, SMALL.bold(), th.text);
-
         let pages = [
             (Page::Home, HOME, "الرئيسية"),
             (Page::Clips, VIDEO, "المقاطع"),
@@ -167,6 +158,19 @@ impl Ui {
             (Page::Games, GAME, "الألعاب"),
             (Page::Settings, GEAR, "الإعدادات"),
         ];
+        r.left(16.0);
+        // In a small window the pages need the room; the dot says the same.
+        let tabs: f32 = pages.iter().map(|p| self.g().width(p.2, font(14.5).bold()) + 56.0).sum();
+        let whole = self.g().width(&text, SMALL.bold()) + 46.0;
+        let w = if whole + tabs > r.w { 32.0 } else { whole };
+        let mut chip = r.left(w).middle(w, 32.0);
+        self.g().fill(chip, 16.0, th.panel);
+        let dot = chip.right(32.0);
+        self.g().circle(dot.x + 15.0, dot.y + 16.0, 8.0, fade(c, 0.25));
+        self.g().circle(dot.x + 15.0, dot.y + 16.0, 4.0, c);
+        if w == whole {
+            self.label(chip.pad(4.0, 0.0), &text, SMALL.bold(), th.text);
+        }
         let mut row = r.middle(r.w, 38.0);
         let boxes = pages.map(|p| {
             let b = row.right(self.g().width(p.2, font(14.5).bold()) + 54.0);
@@ -447,7 +451,15 @@ impl Ui {
     pub fn clips(&mut self, r: Rect) {
         self.scrolled("clips", r, 1500.0, |u, col| {
             let th = u.th;
+            let mut games: Vec<String> = vec![];
+            for g in u.state.clips.iter().filter_map(|c| c.game.as_ref()) {
+                if !games.contains(g) {
+                    games.push(g.clone());
+                }
+            }
+            u.of_game.take_if(|g| !games.contains(g));
             let shown: Vec<usize> = (0..u.state.clips.len())
+                .filter(|i| u.of_game.is_none() || u.of_game == u.state.clips[*i].game)
                 .filter(|i| match u.state.clips[*i].kind {
                     Kind::Replay => u.filter < 2,
                     Kind::Recording => u.filter.is_multiple_of(2),
@@ -472,6 +484,24 @@ impl Ui {
                 space += &say!("الباقي بالقرص {}", "{} free on the disk", size(f));
             }
             u.label(top, &space, SMALL, th.muted);
+            if !games.is_empty() {
+                col.top(12.0);
+                let mut row = col.top(36.0);
+                for (i, g) in [None].into_iter().chain(games.into_iter().map(Some)).enumerate() {
+                    let text = g.as_deref().unwrap_or(crate::lang::tr("كل الألعاب"));
+                    let w = u.fit(false, text).min(col.w);
+                    if row.w < w {
+                        col.top(8.0);
+                        row = col.top(36.0);
+                    }
+                    let look = if u.of_game == g { Look::Accent } else { Look::Plain };
+                    if u.button(id("of-game", i), row.right(w), None, text, look) {
+                        u.of_game = g;
+                        u.again = true;
+                    }
+                    row.right(8.0);
+                }
+            }
             col.top(20.0);
             if shown.is_empty() {
                 let mut c = col.top(300.0);
@@ -516,7 +546,7 @@ impl Ui {
     fn clip_card(&mut self, i: usize, mut cell: Rect) {
         let th = self.th;
         let c = &self.state.clips[i];
-        let (name, bytes, time, kind, screen) = (c.name.clone(), c.size, c.time, c.kind, c.screen);
+        let (name, bytes, time, kind, screen, game) = (c.name.clone(), c.size, c.time, c.kind, c.screen, c.game.clone());
         let dark = |a: f32| Color { r: 0.0, g: 0.0, b: 0.0, a };
         let shot = cell.top(cell.w * 9.0 / 16.0);
         self.g().fill(shot, 14.0, th.panel);
@@ -537,6 +567,12 @@ impl Ui {
         let tag = Rect::new(shot.x + 8.0, shot.foot() - 34.0, w, 26.0);
         self.g().fill(tag, 8.0, dark(0.74));
         self.g().text(tag, &text, SMALL.bold(), Side::Center, th.white);
+        if let Some(g) = game {
+            let w = (self.g().width(&g, SMALL.bold()) + 18.0).min(shot.w - tag.w - 24.0);
+            let tag = Rect::new(shot.end() - w - 8.0, tag.y, w, 26.0);
+            self.g().fill(tag, 8.0, dark(0.74));
+            self.g().text(tag.pad(8.0, 0.0), &g, SMALL.bold(), Side::Center, th.white);
+        }
         if kind != Kind::Recording {
             let (text, back, ink) =
                 if kind == Kind::Replay { ("آخر الدقايق", dark(0.74), th.white) } else { ("معدّل", th.accent, th.ink) };

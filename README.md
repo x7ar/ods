@@ -16,8 +16,9 @@ So I built it in Rust, and all of it is about performance. Most updates will be 
 | **Studio** | Camera, moving texts, pictures, keys and mouse, a 3D character of your own (GLB or VRM) and the song Spotify plays. Only in the recording, not in your way. |
 | **Hidden programs** | A dark box covers the programs you choose, in every recording. |
 | **Editor** | Cut, add text, set the volume of every track and clean the noise from your voice, all with the usual shortcuts. |
+| **Made to share** | One button makes a clip small enough for Discord and copies it, so you only press Ctrl+V. Another one exports it vertically for TikTok and Shorts. |
 | **Alerts** | A trophy and a sound when a clip is saved. Use your own sounds if you like. |
-| **Games** | Can start by itself when you open a game and rest when you close it. |
+| **Games** | Clips carry the name of the game, and you can filter by it. Replay can also start by itself when you open a game and rest when you close it. |
 
 **How light is it?** Keeping two 1440p screens with four groups of sounds and a microphone took about 1.3% of the processor and 0.5% of the graphics card's 3D part, besides its video encoder, and about 390 MB of memory (Core i5-12400, RTX 3070).
 
@@ -45,8 +46,9 @@ Arabic and English. Written in Rust, with no web technology inside.
 | **الاستديو** | كاميرا، نصوص تتحرك، صور، كيبورد وماوس، شخصيتك الـ3D، وأغنية Spotify. تطلع بالتسجيل بس. |
 | **إخفاء البرامج** | تختار برنامج، ويتغطى مكانه بكل التسجيلات. |
 | **المحرر** | قص، نصوص، صوت كل مسار لحاله، وتنقية المايك من الإزعاج. |
+| **جاهز للمشاركة** | زر يصغّر المقطع لحد ديسكورد وينسخه، وأنت تضغط Ctrl+V بس. وزر يصدّره بالطول لتيك توك وشورتس. |
 | **التنبيهات** | كاس وصوت إذا انحفظ مقطع، وتقدر تحط أصواتك. |
-| **الألعاب** | تضيف ألعابك، ويشتغل الحفظ إذا فتحتها ويرتاح إذا سكرتها. |
+| **الألعاب** | المقطع ينحفظ باسم اللعبة، وتقدر تعرض مقاطع لعبة وحدة. وتضيف ألعابك، ويشتغل الحفظ إذا فتحتها ويرتاح إذا سكرتها. |
 
 **كم ياخذ من الجهاز؟** وهو يحفظ شاشتين 1440p مع أربع مجموعات أصوات ومايك: حوالي 1.3% من المعالج، و0.5% من كرت الشاشة (3D) غير جزء ترميز الفيديو، و390 ميجا رام. القياس على Core i5-12400 وRTX 3070.
 
@@ -118,7 +120,16 @@ Arabic and English. Written in Rust, with no web technology inside.
 | M | كتم كل الأصوات |
 | + / - | تقريب الشريط وتبعيده |
 | Ctrl+Z / Ctrl+Y | تراجع / أعد |
+| V | بالطول (9:16)، أو يرجع كامل |
 | Ctrl+M | تصدير |
+| Ctrl+D | تصدير للديسكورد |
+
+- **بالطول**: يطلع إطار فوق الفيديو، اسحبه للجزء اللي تبيه. يتصدّر بمقاس 1080×1920.
+- **للديسكورد**: يصغّر المقطع لأقل من 20 ميجا (الحد المجاني) وينسخه. لين 5 دقايق، وكل ما كان أقصر طلع أوضح.
+
+## اسم اللعبة
+
+إذا كانت اللعبة مالية الشاشة وقت الحفظ، ينكتب اسمها بأول اسم الملف، وتطلع لك أزرار بصفحة «المقاطع» تعرض كل لعبة لحالها. ما تحتاج تضيفها قبل. وإذا كانت اللعبة بنافذة، أضفها من صفحة «الألعاب» عشان يعرفها. المقاطع القديمة تبقى بدون اسم.
 
 ## اللغة
 
@@ -136,6 +147,7 @@ src/             البرنامج
   config.rs        الإعدادات (recorder.ini)
   lang.rs          النصوص الإنجليزية
   chime.rs         أصوات التنبيه
+  games.rs         أي لعبة على أي شاشة
   autostart.rs     الفتح مع ويندوز
   update.rs        التحديث من GitHub
   record/          التصوير والصوت والحفظ
@@ -163,7 +175,7 @@ examples/        أدوات لقياس الأداء والتزامن
 
 <div dir="rtl">
 
-رقم النسخة في `Cargo.toml` تحت `[workspace.package]`. لنشر نسخة: ابنِها، وسوّ Release في GitHub برقمها (مثل `v1.5.0`) وارفع معه `dist\RecorderSetup.exe` بنفس الاسم. البرنامج عند الناس يلقاها لحاله.
+رقم النسخة في `Cargo.toml` تحت `[workspace.package]`. لنشر نسخة: ابنِها، وسوّ Release في GitHub برقمها (مثل `v1.6.0`) وارفع معه `dist\RecorderSetup.exe` بنفس الاسم. البرنامج عند الناس يلقاها لحاله.
 
 التثبيت من سطر الأوامر: `RecorderSetup.exe --silent --dir D:\Recorder --clips E:\REC`، ومعه `--no-desktop` إذا ما تبي أيقونة على سطح المكتب، و`--no-autostart` إذا ما تبيه يشتغل مع الجهاز.
 

@@ -30,6 +30,8 @@ const UNTIL: char = '\u{e893}';
 const BACKWARD: char = '\u{eb9e}';
 const FORWARD: char = '\u{eb9d}';
 const PHONES: char = '\u{e7f6}';
+const PHONE: char = '\u{e8ea}';
+const CHAT: char = '\u{e8bd}';
 /// The small print that names a key.
 const KEYS: Font = font(11.5).bold();
 const ZOOM: char = '\u{e71e}';
@@ -66,6 +68,8 @@ struct Edit {
     parts: Vec<Part>,
     texts: Vec<Text>,
     tracks: Vec<Track>,
+    /// Only an upright part of the picture is exported: where it is, from 0 (left) to 1.
+    tall: Option<f32>,
 }
 
 impl Text {
@@ -100,14 +104,14 @@ impl Text {
 impl Edit {
     fn fresh(info: &Info, tracks: usize) -> Edit {
         let track = Track { volume: 1.0, mute: false, clean: false };
-        Edit { parts: vec![Part { a: 0.0, b: info.seconds, off: false }], texts: vec![], tracks: vec![track; tracks] }
+        Edit { parts: vec![Part { a: 0.0, b: info.seconds, off: false }], texts: vec![], tracks: vec![track; tracks], tall: None }
     }
 
     fn write(&self) -> String {
         let parts: Vec<_> = self.parts.iter().map(|p| json!([p.a, p.b, p.off])).collect();
         let texts: Vec<_> = self.texts.iter().map(|t| json!([t.text, t.x, t.y, t.size, t.ink, t.back, t.a, t.b])).collect();
         let tracks: Vec<_> = self.tracks.iter().map(|t| json!([t.volume, t.mute, t.clean])).collect();
-        json!({ "parts": parts, "texts": texts, "tracks": tracks }).to_string()
+        json!({ "parts": parts, "texts": texts, "tracks": tracks, "tall": self.tall }).to_string()
     }
 
     /// Reads a stored edit, if it fits a recording like this one.
@@ -126,6 +130,7 @@ impl Edit {
             parts: v["parts"].as_array()?.iter().map(part).collect::<Option<_>>()?,
             texts: v["texts"].as_array()?.iter().map(text).collect::<Option<_>>()?,
             tracks: v["tracks"].as_array()?.iter().map(track).collect::<Option<_>>()?,
+            tall: n(&v["tall"]).map(|x| x.clamp(0.0, 1.0) as f32),
         };
         let whole =
             |p: &[Part]| p.first().is_some_and(|f| f.a == 0.0) && p.windows(2).all(|w| w[0].b == w[1].a) && p.iter().all(|p| p.b > p.a);
@@ -200,7 +205,8 @@ enum Clean {
 enum Export {
     No,
     Running(f32),
-    Done(String),
+    /// The new file, and whether it is on the clipboard.
+    Done(String, bool),
 }
 
 /// Where a drag began: the mouse, and the two values it moves.
@@ -265,6 +271,13 @@ pub fn notes_file(name: &str) -> PathBuf {
 /// Enough pictures for a close look, but never more than a few hundred.
 fn film_step(seconds: f64) -> f64 {
     (seconds / 240.0).max(0.5)
+}
+
+/// The part of a picture that a phone held upright shows; `at` is as in `Edit::tall`.
+fn upright(all: Rect, at: f32) -> Rect {
+    let w = (all.h * 9.0 / 16.0).min(all.w);
+    let h = (w * 16.0 / 9.0).min(all.h);
+    Rect::new(all.x + (all.w - w) * at, all.y + (all.h - h) / 2.0, w, h)
 }
 
 /// How many seconds the strip shows at once. Closest, one second is 80 wide.
@@ -472,12 +485,16 @@ impl Ui {
         }
     }
 
-    pub fn exported(&mut self, result: std::result::Result<String, Option<String>>) {
+    /// `small` is one made to be sent in a chat.
+    pub fn exported(&mut self, result: std::result::Result<String, Option<String>>, small: bool) {
         self.send("refresh");
         let Some(e) = &mut self.editor else { return };
         e.export = Export::No;
         match result {
-            Ok(name) => e.export = Export::Done(name),
+            Ok(name) => {
+                let copied = small && copy_file(&e.file.with_file_name(&name)).inspect_err(|e| crate::log(&format!("copy: {e}"))).is_ok();
+                e.export = Export::Done(name, copied);
+            }
             Err(Some(error)) => self.toast(say!("ما كمل التصدير: {error}", "The export did not finish: {error}")),
             Err(None) => {}
         }
@@ -539,6 +556,12 @@ impl Ui {
         e.commit();
     }
 
+    /// Upright, or the whole picture again.
+    fn turn(&mut self, e: &mut Editor) {
+        e.edit.tall = if e.edit.tall.is_some() { None } else { Some(0.5) };
+        e.commit();
+    }
+
     /// Takes the last change back, or brings it back again.
     fn step(&mut self, e: &mut Editor, back: bool) {
         let from = if back { &mut e.undo } else { &mut e.redo };
@@ -549,7 +572,8 @@ impl Ui {
         }
     }
 
-    fn start_export(&mut self, e: &mut Editor) {
+    /// `small` makes a file that Discord takes, and puts it on the clipboard.
+    fn start_export(&mut self, e: &mut Editor, small: bool) {
         let (parts, edit) = (e.edit.kept(), &e.edit);
         if parts.is_empty() {
             return self.toast("كل المقاطع محذوفة. رجّع مقطع واحد على الأقل.");
@@ -557,6 +581,14 @@ impl Ui {
         if edit.tracks.iter().zip(&e.clean).any(|(t, c)| t.clean && *c != Clean::Ready) {
             return self.toast("انتظر تنقية الصوت تخلص، وبعدها صدّر.");
         }
+        if small && parts.iter().map(|p| p.1 - p.0).sum::<f64>() > export::CHAT_SECONDS {
+            return self.toast("طويل على ديسكورد. قصّه وخله 5 دقايق أو أقل.");
+        }
+        let crop = edit.tall.map(|at| {
+            // Whole and even numbers, as video wants them.
+            let r = upright(Rect::new(0.0, 0.0, e.info.width as f32, e.info.height as f32), at);
+            [r.w, r.h, r.x, r.y].map(|v| v as u32 / 2 * 2)
+        });
         let texts: Vec<_> = edit.texts.iter().filter(|t| !t.text.trim().is_empty()).cloned().collect();
         e.player.pause();
         e.export = Export::Running(0.0);
@@ -564,8 +596,10 @@ impl Ui {
             file: e.file.clone(),
             dir: e.dir.clone(),
             fps: e.info.fps,
-            size: (e.info.width, e.info.height),
-            untouched: texts.is_empty() && edit.parts.iter().all(|p| !p.off),
+            size: if crop.is_some() { (1080, 1920) } else { (e.info.width, e.info.height) },
+            crop,
+            small,
+            untouched: crop.is_none() && texts.is_empty() && edit.parts.iter().all(|p| !p.off),
             parts,
             texts,
             first: e.first,
@@ -584,7 +618,8 @@ impl Ui {
         match (key, self.input.ctrl, self.input.shift) {
             (VK_Z, true, back) => self.step(e, !back),
             (VK_Y, true, _) => self.step(e, false),
-            (VK_M, true, _) => self.start_export(e),
+            (VK_M, true, _) => self.start_export(e, false),
+            (VK_D, true, _) => self.start_export(e, true),
             (_, true, _) => return,
             (VK_SPACE, ..) if walking => return,
             (VK_SPACE | VK_K, ..) => self.play(e),
@@ -593,6 +628,7 @@ impl Ui {
             (VK_W | VK_O, ..) => self.trim_here(e, false),
             (VK_DELETE | VK_BACK, ..) => self.remove(e),
             (VK_T, ..) => self.add_text(e),
+            (VK_V, ..) => self.turn(e),
             (VK_M, ..) => {
                 // Everything, or everything on again.
                 let quiet = e.edit.tracks.iter().all(|t| t.mute);
@@ -669,22 +705,37 @@ impl Ui {
         let leave = self.button(id("back", 0), bar.right(self.fit(true, label)), Some(BACK), label, Look::Plain);
         bar.right(16.0);
         bar.left(16.0);
+        // A small window has no room for the names of these keys.
+        let tight = self.s.size().w < 1200.0;
+        let key = |k: &'static str| if tight { "" } else { k };
+        let (chat, redo, undo) = (key("Ctrl+D"), key("Ctrl+Y"), key("Ctrl+Z"));
+        let wide = |u: &Ui, name: &str, key: &str| u.fit(true, name) + if key.is_empty() { 0.0 } else { u.g().width(key, KEYS) + 16.0 };
         let label = "صدّر الفيديو";
-        let w = self.fit(true, label) + self.g().width("Ctrl+M", KEYS) + 24.0;
-        if self.button_with_key(id("export", 0), bar.left(w), SHARE, label, "Ctrl+M", Look::Accent) {
-            self.start_export(e);
+        if self.button_with_key(id("export", 0), bar.left(wide(self, label, key("Ctrl+M"))), SHARE, label, key("Ctrl+M"), Look::Accent) {
+            self.start_export(e, false);
         }
-        bar.left(10.0);
-        if self.tool(id("redo", 0), bar.left(124.0), REDO, "أعد", "Ctrl+Y", !e.redo.is_empty()) {
+        bar.left(8.0);
+        let label = "للديسكورد";
+        if self.tool(id("chat", 0), bar.left(wide(self, label, chat)), CHAT, label, chat, true) {
+            self.start_export(e, true);
+        }
+        bar.left(8.0);
+        let label = "بالطول";
+        let look = if e.edit.tall.is_some() { Look::Accent } else { Look::Plain };
+        if self.button_with_key(id("tall", 0), bar.left(wide(self, label, key("V"))), PHONE, label, key("V"), look) {
+            self.turn(e);
+        }
+        bar.left(8.0);
+        if self.tool(id("redo", 0), bar.left(wide(self, "أعد", redo)), REDO, "أعد", redo, !e.redo.is_empty()) {
             self.step(e, false);
         }
         bar.left(4.0);
-        if self.tool(id("undo", 0), bar.left(132.0), UNDO, "تراجع", "Ctrl+Z", !e.undo.is_empty()) {
+        if self.tool(id("undo", 0), bar.left(wide(self, "تراجع", undo)), UNDO, "تراجع", undo, !e.undo.is_empty()) {
             self.step(e, true);
         }
         bar.left(10.0);
-        if e.saved != e.fresh {
-            let label = "رجّع الأصل";
+        let label = "رجّع الأصل";
+        if e.saved != e.fresh && bar.w > self.fit(false, label) {
             if self.button(id("reset", 0), bar.left(self.fit(false, label)), None, label, Look::Quiet) {
                 (e.part, e.text) = (None, None);
                 e.edit = e.fresh.clone();
@@ -692,7 +743,9 @@ impl Ui {
             }
             bar.left(10.0);
         }
-        self.label(bar, e.name.trim_end_matches(".mp4"), SMALL, th.muted);
+        if bar.w > 60.0 {
+            self.label(bar, e.name.trim_end_matches(".mp4"), SMALL, th.muted);
+        }
         leave
     }
 
@@ -766,6 +819,31 @@ impl Ui {
         }
         self.cursor = if h.hover { IDC_ARROW } else { self.cursor };
         self.g().clip(view);
+        let whole = view;
+        let view = e.edit.tall.map_or(whole, |at| upright(whole, at));
+        if e.edit.tall.is_some() {
+            let dark = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.72 };
+            self.g().fill(Rect { w: view.x - whole.x, ..whole }, 0.0, dark);
+            self.g().fill(Rect { x: view.end(), w: whole.end() - view.end(), ..whole }, 0.0, dark);
+            self.g().frame(view, 4.0, 2.0, self.th.accent);
+            let h = self.hit(id("upright", 0), view);
+            if h.hover {
+                self.cursor = IDC_SIZEWE;
+            }
+            let moved = self.input.x - e.grab.x;
+            if h.held && self.input.pressed {
+                e.grab = Grab { x: self.input.x, a: e.edit.tall.unwrap_or(0.5) as f64, ..Grab::default() };
+            } else if h.held && (moved.abs() > 4.0 || e.edit.tall != Some(e.grab.a as f32)) {
+                e.edit.tall = Some((e.grab.a as f32 + moved / (whole.w - view.w).max(1.0)).clamp(0.0, 1.0));
+            }
+            // Not moved: a click, as anywhere else on the picture.
+            if h.clicked && e.edit.tall == Some(e.grab.a as f32) && e.text.take().is_none() {
+                self.play(e);
+            }
+            if h.held && self.input.released {
+                e.commit();
+            }
+        }
         for i in 0..e.edit.texts.len() {
             if t < e.edit.texts[i].a || t >= e.edit.texts[i].b {
                 continue;
@@ -1212,10 +1290,11 @@ impl Ui {
         self.g().fill(card, 20.0, th.field);
         let mut c = card.pad(28.0, 26.0);
         match &e.export {
-            Export::Done(name) => {
-                let name = name.clone();
-                self.label(c.top(36.0), "الفيديو جاهز", font(22.0).heavy(), th.text);
-                self.label(c.top(30.0), &name, SMALL, th.muted);
+            Export::Done(name, copied) => {
+                let (name, copied) = (name.clone(), *copied);
+                self.label(c.top(36.0), if copied { "جاهز للديسكورد" } else { "الفيديو جاهز" }, font(22.0).heavy(), th.text);
+                let text = if copied { tr("نسخته لك. افتح المحادثة واضغط Ctrl+V.") } else { &name };
+                self.label(c.top(30.0), text, SMALL, th.muted);
                 let mut row = c.bottom(44.0);
                 if self.button(id("done", 0), row.right(130.0), Some(PLAY), "شغّله", Look::Accent) {
                     self.send(format!("open {name}"));
@@ -1264,6 +1343,15 @@ mod tests {
     }
 
     #[test]
+    fn upright_parts_stay_inside() {
+        let r = upright(Rect::new(0.0, 0.0, 2560.0, 1440.0), 1.0);
+        assert_eq!((r.x, r.y, r.w, r.h), (1750.0, 0.0, 810.0, 1440.0));
+        // A screen that is upright itself stays as it is.
+        let r = upright(Rect::new(0.0, 0.0, 1080.0, 1920.0), 0.3);
+        assert_eq!((r.x, r.w, r.h), (0.0, 1080.0, 1920.0));
+    }
+
+    #[test]
     fn ends_move_both_ways() {
         let fresh = Edit::fresh(&Info { seconds: 10.0, ..Info::default() }, 1);
         let mut e = fresh.clone();
@@ -1292,7 +1380,11 @@ mod tests {
         assert!(e.trim(2.0, true) && e.trim(9.0, false));
         assert_eq!(e.kept(), [(2.0, 4.0), (6.0, 9.0)]);
         e.texts.push(Text::new(1.0, 3.0));
+        e.tall = Some(0.25);
         assert_eq!(Edit::read(&e.write(), &fresh).as_ref(), Some(&e));
+        // Edits from before there were upright ones.
+        let old = e.write().replace("\"tall\":0.25,", "");
+        assert_eq!(Edit::read(&old, &fresh).map(|e| e.tall), Some(None));
         // Notes about another recording of the same name do not fit.
         assert!(Edit::read(&e.write(), &Edit::fresh(&Info { seconds: 9.0, ..Info::default() }, 1)).is_none());
         assert!(Edit::read(&e.write(), &Edit::fresh(&Info { seconds: 10.0, ..Info::default() }, 3)).is_none());

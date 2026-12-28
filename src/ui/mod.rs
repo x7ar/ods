@@ -30,7 +30,10 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::*;
+use windows::Win32::System::Ole::CF_HDROP;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -149,6 +152,7 @@ pub struct Clip {
     pub kind: Kind,
     /// Counted from 1.
     pub screen: Option<u32>,
+    pub game: Option<String>,
 }
 
 /// What the program last told the window.
@@ -235,6 +239,8 @@ pub struct Ui {
     pub page: Page,
     pub tab: usize,
     pub filter: usize,
+    /// Only clips of this game.
+    pub of_game: Option<String>,
     /// An open list of choices: its id.
     pub open: u64,
     pub deleting: Option<String>,
@@ -985,6 +991,7 @@ fn create(main: HWND) -> Result<()> {
             page: Page::Home,
             tab: 0,
             filter: 0,
+            of_game: None,
             open: 0,
             deleting: None,
             capturing: None,
@@ -1317,7 +1324,8 @@ fn clips(folder: &Path) -> Vec<Clip> {
             let time = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
             let name = e.file_name().into_string().ok()?;
             let (kind, screen) = describe(&name);
-            Some(Clip { name, time, size: m.len(), kind, screen })
+            let game = crate::games::of(&name).map(String::from);
+            Some(Clip { name, time, size: m.len(), kind, screen, game })
         })
         .collect();
     list.sort_by_key(|c| std::cmp::Reverse(c.time));
@@ -1374,6 +1382,35 @@ pub fn recording(folder: &Path, name: &str) -> Option<PathBuf> {
     (Path::new(name).file_name() == Some(name.as_ref()) && path.is_file()).then_some(path)
 }
 
+/// Puts a file on the clipboard, so that Ctrl+V sends it in a chat.
+pub fn copy_file(path: &Path) -> Result<()> {
+    let list: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0, 0]).collect();
+    let head = size_of::<DROPFILES>();
+    unsafe {
+        // Another program may be using it right now.
+        let open = (0..10).any(|i| {
+            std::thread::sleep(std::time::Duration::from_millis(i * 5));
+            OpenClipboard(Some(WINDOW.get())).is_ok()
+        });
+        if !open {
+            return Err(Error::from_thread());
+        }
+        let put = || -> Result<()> {
+            let memory = GlobalAlloc(GMEM_MOVEABLE, head + list.len() * 2)?;
+            let to = GlobalLock(memory) as *mut u8;
+            (to as *mut DROPFILES).write_unaligned(DROPFILES { pFiles: head as u32, fWide: true.into(), ..Default::default() });
+            std::ptr::copy_nonoverlapping(list.as_ptr() as *const u8, to.add(head), list.len() * 2);
+            let _ = GlobalUnlock(memory);
+            EmptyClipboard()?;
+            SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(memory.0)))?;
+            Ok(())
+        };
+        let done = put();
+        let _ = CloseClipboard();
+        done
+    }
+}
+
 pub fn recycle(path: &Path) -> bool {
     let from: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0, 0]).collect();
     let mut op = SHFILEOPSTRUCTW {
@@ -1423,6 +1460,22 @@ mod tests {
         assert!(recording(here, "Cargo.toml").is_some());
         for bad in ["src/main.rs", "..", "", "C:\\Windows\\win.ini", "missing.mp4"] {
             assert!(recording(here, bad).is_none(), "{bad}");
+        }
+    }
+
+    /// Run by itself, it replaces what is on the clipboard.
+    #[test]
+    #[ignore]
+    fn files_can_be_pasted() {
+        let file = Path::new(r"C:\some folder\لعبة_1.mp4");
+        copy_file(file).unwrap();
+        unsafe {
+            OpenClipboard(None).unwrap();
+            let list = HDROP(GetClipboardData(CF_HDROP.0 as u32).unwrap().0);
+            let mut name = [0u16; 300];
+            let n = DragQueryFileW(list, 0, Some(&mut name)) as usize;
+            assert_eq!((DragQueryFileW(list, u32::MAX, None), String::from_utf16_lossy(&name[..n])), (1, file.display().to_string()));
+            CloseClipboard().unwrap();
         }
     }
 

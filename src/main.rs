@@ -6,6 +6,7 @@ mod autostart;
 mod chime;
 mod config;
 mod editor;
+mod games;
 mod record;
 mod studio;
 mod ui;
@@ -72,6 +73,8 @@ pub struct App {
     pub captures: Vec<Option<Capture>>,
     /// The game from the list that is open now.
     pub game: Option<String>,
+    /// What was played lately, on which screen.
+    played: games::Games,
     /// Hotkeys another program already owns.
     pub taken: Vec<Key>,
     /// A newer version that the user has not answered yet.
@@ -182,7 +185,8 @@ impl App {
         if self.captures[index].is_none() && !self.start(hwnd, index) {
             return self.notify(hwnd, &no_screen(index));
         }
-        let path = self.new_file(index, "");
+        // shortcut: a game that opens after its recording began is not in the name.
+        let path = self.new_file(index, "", 10);
         if let Some(c) = &mut self.captures[index] {
             c.record(path);
         }
@@ -210,16 +214,19 @@ impl App {
             return self.notify(hwnd, &text);
         }
         self.saving += on.len();
+        self.played.look(&self.cfg.route, &self.cfg.games);
         for i in on {
-            let path = self.new_file(i, "_replay");
+            let path = self.new_file(i, "_replay", self.cfg.replay_seconds);
             if let Some(c) = &self.captures[i] {
                 c.save(path, self.cfg.replay_seconds);
             }
         }
     }
 
-    fn new_file(&self, index: usize, kind: &str) -> PathBuf {
-        let name = format!("{}_screen{}{kind}", stamp(), index + 1);
+    /// `ago` is how many seconds back a game still counts.
+    fn new_file(&self, index: usize, kind: &str, ago: u32) -> PathBuf {
+        let game = self.played.on(index, ago).map_or(String::new(), |g| format!("{g}_"));
+        let name = format!("{game}{}_screen{}{kind}", stamp(), index + 1);
         let free = |n: &u32| self.cfg.folder.join(if *n == 1 { format!("{name}.mp4") } else { format!("{name}-{n}.mp4") });
         // Two saves can fall into the same second.
         (1..).map(|n| free(&n)).find(|p| !p.exists() && !p.with_extension("part").exists()).unwrap()
@@ -705,6 +712,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             }
             WM_TIMER => {
                 app.check_games(hwnd);
+                app.played.look(&app.cfg.route, &app.cfg.games);
                 if app.cfg.updates && now() > app.next_look {
                     app.look(hwnd, false);
                 }
@@ -816,6 +824,7 @@ fn main() -> Result<()> {
             dark: false,
             paused: None,
             game: None,
+            played: Default::default(),
             taken: vec![],
             update: None,
             updating: false,

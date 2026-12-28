@@ -204,7 +204,12 @@ pub struct Job {
     pub file: PathBuf,
     pub dir: PathBuf,
     pub fps: u32,
+    /// Of the finished picture.
     pub size: (u32, u32),
+    /// The part of the recording's picture to show: width, height, left and top.
+    pub crop: Option<[u32; 4]>,
+    /// Make it small enough for a chat.
+    pub small: bool,
     /// Nothing is cut or written on the picture, so it can be copied as it is.
     pub untouched: bool,
     /// Kept parts of the recording, in seconds.
@@ -280,7 +285,10 @@ fn part_args(job: &Job, encoder: &[&str], input: &str, (a, b): (f64, f64), out: 
     let mut picture = "0:v".to_string();
     if !copy {
         // A still screen has few frames, so fill the gaps up to the very end of the part.
-        filters.push(format!("[0:v]fps={}:start_time=0,tpad=stop_mode=clone:stop_duration=1[v]", job.fps));
+        let crop = job.crop.map_or(String::new(), |[w, h, x, y]| {
+            format!(",crop={w}:{h}:{x}:{y},scale={}:{}:flags=lanczos,setsar=1", job.size.0, job.size.1)
+        });
+        filters.push(format!("[0:v]fps={}:start_time=0,tpad=stop_mode=clone:stop_duration=1{crop}[v]", job.fps));
         picture = "[v]".into();
         let size = format!("{}x{}", job.size.0, job.size.1);
         for (i, Text { a: from, b: to, .. }) in job.texts.iter().enumerate().filter(|(_, t)| t.a < b && t.b > a) {
@@ -321,6 +329,63 @@ fn part_args(job: &Job, encoder: &[&str], input: &str, (a, b): (f64, f64), out: 
     args
 }
 
+/// What everyone can send on Discord is 20 MB since August 2026. This stays a little below it.
+const CHAT_SIZE: u64 = 19_500_000;
+/// Longer than this there is nothing left to see at that size.
+pub const CHAT_SECONDS: f64 = 300.0;
+/// Thousands of bits per second for the sound of a small video.
+const CHAT_SOUND: f64 = 96.0;
+
+/// For a small video this long: thousands of bits per second for the picture, its shorter side and
+/// its frames per second. A smaller picture that is clear looks better than a large one in blocks.
+fn small(seconds: f64) -> (f64, u32, u32) {
+    let rate = (CHAT_SIZE as f64 * 8.0 / 1000.0 * 0.98 / seconds.max(1.0) - CHAT_SOUND).min(12_000.0);
+    let looks = [(5000.0, 1080, 60), (2200.0, 720, 60), (1100.0, 720, 30), (500.0, 480, 30), (0.0, 360, 30)];
+    let look = looks.into_iter().find(|l| rate >= l.0).unwrap_or(looks[4]);
+    (rate, look.1, look.2)
+}
+
+/// Writes `from` again, small enough for a chat. Two passes put every bit where it is needed, which
+/// a graphics card cannot do.
+fn shrink(job: &Job, from: &str, to: &str, seconds: f64, progress: impl Fn(f32) + Copy) -> Res<()> {
+    let (mut rate, side, fps) = small(seconds);
+    let (w, h) = job.size;
+    let part = (side as f64 / w.min(h).max(1) as f64).min(1.0);
+    let [w, h] = [w, h].map(|v| (v as f64 * part / 2.0).round() as u32 * 2);
+    let look = format!("fps={},scale={w}:{h}:flags=lanczos", fps.min(job.fps));
+    for _ in 0..3 {
+        for pass in 1..=2 {
+            let (bits, n) = (format!("{rate:.0}k"), pass.to_string());
+            let mut args = strings(&["-i", from, "-vf", &look, "-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p"]);
+            args.extend(strings(&["-b:v", &bits, "-pass", &n, "-passlogfile", "two", "-progress", "pipe:1"]));
+            args.extend(strings(&if pass == 1 {
+                vec!["-an", "-f", "null", "-"]
+            } else {
+                vec!["-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", "-f", "mp4", to]
+            }));
+            ffmpeg(args, &job.dir, |l| {
+                if let Some(t) = time(l) {
+                    // The first pass takes about a third of the work.
+                    let done = (t / seconds).clamp(0.0, 1.0) as f32;
+                    progress(if pass == 1 { done * 0.35 } else { 0.35 + done * 0.65 });
+                }
+                !CANCEL.load(SeqCst)
+            })?;
+        }
+        let size = std::fs::metadata(to).map_err(|e| e.to_string())?.len();
+        if size <= CHAT_SIZE || CANCEL.load(SeqCst) {
+            return Ok(());
+        }
+        rate *= CHAT_SIZE as f64 / size as f64 * 0.95;
+    }
+    Err(crate::lang::tr("ما قدرت أصغّره لحد ديسكورد. قصّه أقصر.").into())
+}
+
+/// How far ffmpeg is, in seconds, if this line of its output says so.
+fn time(line: &str) -> Option<f64> {
+    line.strip_prefix("out_time_us=")?.parse::<f64>().ok().map(|us| us / 1e6)
+}
+
 /// True while an export runs; opening another recording would delete the files it reads.
 pub fn busy() -> bool {
     EXPORTING.load(SeqCst)
@@ -348,7 +413,7 @@ pub fn export(mut job: Job) {
             }
             Ok(name) => Ok(name),
         };
-        ui::later(move |u| u.exported(result));
+        ui::later(move |u| u.exported(result, job.small));
     });
 }
 
@@ -362,13 +427,15 @@ fn render(job: &Job) -> Res<String> {
     let name = (1..).map(|n| format!("{stem}_edit{n}.mp4")).find(|n| !folder.join(n).exists()).ok_or("name")?;
     // Only a complete export gets the real name.
     let part = folder.join(format!("{name}.part"));
-    let (source, target) = (input.to_string_lossy().to_string(), part.to_string_lossy().to_string());
+    // A small one is made from a good one.
+    let full = if job.small { dir.join("full.mp4") } else { part.clone() };
+    let (source, target) = (input.to_string_lossy().to_string(), full.to_string_lossy().to_string());
     let total: f64 = job.parts.iter().map(|(a, b)| b - a).sum();
     let mut before = 0.0;
     let progress = |before: f64| {
         move |l: &str| {
-            if let Some(us) = l.strip_prefix("out_time_us=").and_then(|t| t.parse::<f64>().ok()) {
-                let part = ((before + us / 1e6) / total).clamp(0.0, 1.0) as f32;
+            if let Some(t) = time(l) {
+                let part = ((before + t) / total).clamp(0.0, 1.0) as f32 * if job.small { 0.3 } else { 1.0 };
                 ui::later(move |u| u.exporting(part));
             }
             !CANCEL.load(SeqCst)
@@ -396,6 +463,15 @@ fn render(job: &Job) -> Res<String> {
     for i in 0..job.parts.len() {
         let _ = std::fs::remove_file(dir.join(format!("piece{i}.mov")));
     }
+    let done = done.and_then(|_| {
+        if !job.small || CANCEL.load(SeqCst) {
+            return Ok(());
+        }
+        shrink(job, &target, &part.to_string_lossy(), total, |p| ui::later(move |u| u.exporting(0.3 + p * 0.7)))
+    });
+    if job.small {
+        let _ = std::fs::remove_file(&full);
+    }
     let done = done.and_then(|_| if CANCEL.load(SeqCst) { Err("cancel".into()) } else { Ok(()) });
     let done = done.and_then(|_| std::fs::rename(&part, folder.join(&name)).map_err(|e| e.to_string()));
     if done.is_err() {
@@ -409,12 +485,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn small_ones_fit() {
+        for s in [0.5, 20.0, 60.0, 120.0, CHAT_SECONDS] {
+            let (rate, ..) = small(s);
+            assert!(rate > 300.0 && (rate + CHAT_SOUND) * 1000.0 / 8.0 * s <= CHAT_SIZE as f64, "{s}: {rate}");
+        }
+        assert_eq!([20.0, 60.0, 120.0, 200.0].map(|s| small(s).1), [1080, 720, 720, 480]);
+    }
+
+    #[test]
     fn builds_a_part() {
         let mut job = Job {
             file: "in.mp4".into(),
             dir: "".into(),
             fps: 60,
             size: (640, 360),
+            crop: None,
+            small: false,
             untouched: false,
             parts: vec![(0.0, 2.009), (3.0, 3.001), (5.0, 6.0)],
             texts: vec![Text::new(5.5, 9.0), Text::new(0.0, 1.0)],
@@ -428,5 +515,8 @@ mod tests {
         // Only the text visible in this part, at its time within the part.
         assert!(args.contains("640x360 -i text0.bgra") && !args.contains("text1.bgra") && args.contains("[2:v]scale"));
         assert!(args.contains("[v][p0]overlay=enable='gte(t,0.500000)*lt(t,4.000000)'[t0]") && args.contains("-map [t0]"));
+        (job.crop, job.size) = (Some([202, 360, 100, 0]), (1080, 1920));
+        let args = part_args(&job, &["x"], "in.mp4", (5.0, 6.0), "piece1.mov", false).join(" ");
+        assert!(args.contains(",crop=202:360:100:0,scale=1080:1920:") && args.contains("1080x1920 -i text0.bgra"));
     }
 }
