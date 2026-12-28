@@ -12,7 +12,7 @@ So I built it in Rust, and all of it is about performance. Most updates will be 
 |---|---|
 | **Instant replay** | Always keeps the last 30 seconds to 10 minutes of every screen. Something great happened? Press F10 and it is saved. |
 | **Every screen its own file** | With its own key, up to 120 frames per second. H.264, HEVC or AV1, encoded by the graphics card. |
-| **Every sound its own track** | Game, call, music, browser and microphone apart. Drag a program to the group you want. Programs you keep quiet are raised, so they are heard in the clip. |
+| **Every sound its own track** | Game, call, music, browser and microphone apart. Drag a program to the group you want. Each program is recorded as loud as it is, and each group has its own level if you want it louder or quieter in the clip. |
 | **Studio** | Camera, moving texts, pictures, keys and mouse, a 3D character of your own (GLB or VRM) and the song Spotify plays. Windows and whole screens too. Drag, resize, turn and snap, and copy one screen's setup to another. Only in the recording, not in your way. |
 | **Hidden programs** | A dark box covers the programs you choose, in every recording. |
 | **Player** | Click a clip and it plays right there, also full screen. Select several to copy or delete them together. |
@@ -43,7 +43,7 @@ Arabic and English. Written in Rust, with no web technology inside.
 |---|---|
 | **آخر الدقايق** | يحفظ آخر 30 ثانية لين 10 دقايق من كل شاشة طول الوقت. صار شي حلو؟ اضغط F10 وينحفظ. |
 | **كل شاشة بملف** | ولها زرها، ولين 120 إطار بالثانية. الترميز H.264 أو HEVC أو AV1، ويسويه كرت الشاشة. |
-| **كل صوت بمسار** | اللعبة والمكالمة والموسيقى والمتصفح والمايك، كل واحد لحاله. والبرنامج اللي صوته واطي عندك ينرفع بالمقطع. |
+| **كل صوت بمسار** | اللعبة والمكالمة والموسيقى والمتصفح والمايك، كل واحد لحاله. وتحدد مستوى كل مجموعة بالتسجيل. |
 | **الاستديو** | كاميرا، نصوص تتحرك، صور، كيبورد وماوس، شخصيتك الـ3D، أغنية Spotify، ونافذة برنامج أو شاشة كاملة. وتنسخ ترتيب شاشة لشاشة ثانية. تطلع بالتسجيل بس. |
 | **إخفاء البرامج** | تختار برنامج، ويتغطى مكانه بكل التسجيلات. |
 | **المشغّل** | اضغط المقطع ويشتغل بنفس البرنامج، وبملء الشاشة إذا تبي. وتحدد كذا مقطع وتنسخها أو تحذفها سوا. |
@@ -80,7 +80,7 @@ Arabic and English. Written in Rust, with no web technology inside.
 
 كل صوت بمسار لحاله داخل الملف: مسار فيه الكل، ومسار لكل مجموعة برامج، ومسار للمايك. من صفحة «الأصوات» تسحب أي برنامج للمجموعة اللي تبيها، وتضيف مجموعات (لين 6) وتسميها. البرامج اللي تعيد تشغيل صوت غيرها، مثل المكسرات، تنترك برا عشان ما يتكرر الصوت.
 
-«وازن الأصوات» شغال من البداية: إذا كنت مخلي Spotify أو اللعبة واطي داخل البرنامج نفسه، ينرفع بالمقطع لين ينسمع مع صوتك. ما يغيّر اللي تسمعه أنت.
+كل برنامج ينسجل بمستواه نفسه مثل ما هو عندك. وإذا تبي مجموعة أعلى أو أوطى بالمقطع، مثل Spotify وأنت مخليه واطي، حرك مستواها من نفس الصفحة، وللمايك مستوى لحاله. ما يغيّر اللي تسمعه أنت.
 
 ## الاستديو
 

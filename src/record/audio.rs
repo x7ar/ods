@@ -61,20 +61,24 @@ static ROUTE: RwLock<Option<Route>> = RwLock::new(None);
 /// Counts the changes.
 static CHANGES: AtomicU32 = AtomicU32::new(0);
 
-pub fn set_route(route: &Route) {
+/// The microphone's own volume in percent.
+static MIC: AtomicU32 = AtomicU32::new(100);
+
+pub fn set_route(route: &Route, mic: u32) {
+    MIC.store(mic, Relaxed);
     *ROUTE.write().unwrap() = Some(route.clone());
     CHANGES.fetch_add(1, Relaxed);
 }
 
-/// Whether quiet programs are made as loud as the others.
-static EVEN: AtomicBool = AtomicBool::new(true);
-
-pub fn set_even(on: bool) {
-    EVEN.store(on, Relaxed);
-}
-
 fn route() -> Route {
     ROUTE.read().unwrap().clone().unwrap_or_default()
+}
+
+/// How loud the user wants each of these tracks, the last of which is the microphone.
+fn volumes(count: usize) -> Vec<f32> {
+    let mut list: Vec<u32> = route().groups.iter().map(|g| g.volume).collect();
+    list.resize(count - 1, 100);
+    list.into_iter().chain([MIC.load(Relaxed)]).map(|v| v as f32 / 100.0).collect()
 }
 
 /// What the tracks of a file are called.
@@ -105,7 +109,6 @@ struct Stream {
     source: Option<Source>,
     /// Interleaved stereo that has not been sent yet.
     buf: VecDeque<f32>,
-    level: Level,
     /// The next packet starts a new stretch of sound, so place it exactly.
     resync: bool,
     /// Why it could not be opened, so that repeated attempts are logged once.
@@ -139,16 +142,7 @@ impl Source {
 
 impl Stream {
     fn new(from: From, track: usize) -> Stream {
-        Stream {
-            from,
-            track,
-            source: None,
-            buf: VecDeque::new(),
-            level: Level::default(),
-            resync: true,
-            trouble: String::new(),
-            over: false,
-        }
+        Stream { from, track, source: None, buf: VecDeque::new(), resync: true, trouble: String::new(), over: false }
     }
 
     fn open(&mut self, name: &str, client: Result<AudioClient, WasapiError>) {
@@ -241,43 +235,15 @@ impl Shaper {
     }
 }
 
-/// Makes a quiet program loud enough to be heard next to a voice. Many people turn a player or a game
-/// down inside the program itself, and what it hands to Windows is then up to a thousand times quieter.
-#[derive(Default)]
-struct Level {
-    /// How strong its sound is on average, silence left out.
-    power: f32,
-    /// How many frames that average is made of.
-    heard: f32,
-    gain: f32,
-}
-
-impl Level {
-    fn apply(&mut self, block: &mut [f32]) {
-        /// The average to reach, -26 dB, and the most that is added, 40 dB.
-        const GOAL: f32 = 0.05;
-        const MOST: f32 = 100.0;
-        let frames = block.len() as f32 / 2.0;
-        let power = block.iter().map(|v| v * v).sum::<f32>() / block.len().max(1) as f32;
-        let peak = block.iter().fold(0.0, |m: f32, v| m.max(v.abs()));
-        // Below -80 dB it is a pause, not music.
-        if power > 1e-8 {
-            self.heard = (self.heard + frames).min(20.0 * RATE as f32);
-            self.power += (power - self.power) * frames / self.heard;
-        }
-        if self.heard == 0.0 {
-            return;
-        }
-        // Whatever suddenly gets loud must not be cut off.
-        let room = (0.9 / peak.max(1e-9)).max(1.0);
-        let want = (GOAL / self.power.sqrt()).clamp(1.0, MOST).min(room);
-        let from = if self.gain == 0.0 { want } else { self.gain.min(room) };
-        let to = want.min(from * 2f32.powf(frames / RATE as f32));
-        for (i, p) in block.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let gain = from + (to - from) * i as f32 / frames;
-            *p = p.map(|v| v * gain);
-        }
-        self.gain = to;
+/// Changes how loud a block is. The change is spread over it, so it does not click.
+fn amplify(block: &mut [f32], from: f32, to: f32) {
+    if (from, to) == (1.0, 1.0) {
+        return;
+    }
+    let n = block.len() as f32 / 2.0;
+    for (i, p) in block.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        let gain = from + (to - from) * i as f32 / n;
+        *p = p.map(|v| v * gain);
     }
 }
 
@@ -380,6 +346,7 @@ pub fn run(cfg: &Config, stop: Arc<AtomicBool>, ready: mpsc::Sender<usize>, t0: 
     let Ok(t0) = t0.recv() else { return };
 
     let mut shaper = Shaper::default();
+    let mut gains = volumes(count);
     let mut sent = 0;
     let mut last = false;
     while !last {
@@ -412,17 +379,15 @@ pub fn run(cfg: &Config, stop: Arc<AtomicBool>, ready: mpsc::Sender<usize>, t0: 
         }
         let n = frames as usize * 2;
         let mut sums = vec![vec![0f32; n]; count];
-        let even = EVEN.load(Relaxed);
         for s in &mut streams {
             let have = n.min(s.buf.len());
-            let mut part: Vec<f32> = s.buf.drain(..have).collect();
-            if even && matches!(s.from, From::App(_)) {
-                s.level.apply(&mut part);
-            }
-            sums[s.track].iter_mut().zip(part).for_each(|(sum, v)| *sum += v);
+            sums[s.track].iter_mut().zip(s.buf.drain(..have)).for_each(|(sum, v)| *sum += v);
         }
         streams.retain(|s| !s.over || !s.buf.is_empty());
         shaper.apply(cfg.mic_mode, &mut sums[count - 1]);
+        let new = volumes(count);
+        sums.iter_mut().zip(gains.iter().zip(&new)).for_each(|(sum, (from, to))| amplify(sum, *from, *to));
+        gains = new;
         let mut mix = vec![0f32; n];
         for track in &sums {
             mix.iter_mut().zip(track).for_each(|(m, v)| *m += v);
@@ -468,23 +433,17 @@ mod tests {
     }
 
     #[test]
-    fn quiet_programs_are_heard() {
-        let tone = |loud: f32| -> Vec<f32> { (0..BATCH * 2).map(|i| (i as f32 * 0.05).sin() * loud).collect() };
-        let peak = |b: &[f32]| b.iter().fold(0.0, |m: f32, v| m.max(v.abs()));
-        let mut l = Level::default();
-        let mut b = tone(0.002);
-        l.apply(&mut b);
-        assert!((0.06..0.08).contains(&peak(&b))); // at once, not after a while
-        let mut b = tone(0.8);
-        l.apply(&mut b);
-        assert!(peak(&b) <= 0.91); // turned up suddenly
-        let mut l = Level::default();
-        let mut b = vec![0.0; 960];
-        l.apply(&mut b);
-        assert_eq!(peak(&b), 0.0);
-        let mut b = tone(0.5);
-        l.apply(&mut b);
-        assert_eq!(b, tone(0.5)); // loud enough already
+    fn volumes_change_without_a_click() {
+        let run = |from, to| {
+            let mut b = vec![0.1f32; 200];
+            amplify(&mut b, from, to);
+            b
+        };
+        // Nothing the user did not ask for is changed.
+        assert_eq!(run(1.0, 1.0), vec![0.1; 200]);
+        assert_eq!(run(0.5, 0.5), vec![0.05; 200]);
+        let b = run(1.0, 3.0);
+        assert!(b[0] == 0.1 && b[199] > 0.29 && b.windows(3).all(|w| w[2] - w[0] < 0.0021));
     }
 
     #[test]

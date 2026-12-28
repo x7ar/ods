@@ -324,9 +324,8 @@ impl App {
             return self.notify(hwnd, &say!("ما انحفظ الإعداد: {e}", "The setting was not saved: {e}"));
         }
         let old = std::mem::replace(&mut self.cfg, new);
-        if old.route != self.cfg.route {
-            audio::set_route(&self.cfg.route);
-            audio::set_even(self.cfg.even);
+        if (&old.route, old.mic_volume) != (&self.cfg.route, self.cfg.mic_volume) {
+            audio::set_route(&self.cfg.route, self.cfg.mic_volume);
         }
         if (&old.layers, &old.hidden, old.layers_apart) != (&self.cfg.layers, &self.cfg.hidden, self.cfg.layers_apart) {
             studio::set(&self.cfg);
@@ -805,8 +804,7 @@ fn main() -> Result<()> {
     }
     let cfg = Config::load(&beside_program(SETTINGS))
         .unwrap_or_else(|e| fail(&format!("خطأ في ملف الإعدادات recorder.ini\nError in the settings file recorder.ini:\n{e}")));
-    audio::set_route(&cfg.route);
-    audio::set_even(cfg.even);
+    audio::set_route(&cfg.route, cfg.mic_volume);
     studio::set(&cfg);
     lang::set(cfg.english);
     unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL)? };

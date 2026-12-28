@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "installer"
-version = "1.7.1"
+version = "1.7.2"
 dependencies = [
  "windows",
  "windows-core",
@@ -202,7 +202,7 @@ dependencies = [
 
 [[package]]
 name = "recorder"
-version = "1.7.1"
+version = "1.7.2"
 dependencies = [
  "nnnoiseless",
  "serde_json",

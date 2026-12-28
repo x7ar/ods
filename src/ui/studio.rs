@@ -530,7 +530,17 @@ impl Ui {
         let mut done = false;
         let mut lit = None;
         let mut taken: Option<(usize, Rect, (f32, f32), bool)> = None;
-        for &(i, b) in boxes.iter().filter(|b| !layers[b.0].locked) {
+        // The last one under the mouse is taken. The chosen one goes before larger ones that cover it, so
+        // it can be moved below a blur, but leaves smaller ones on top of it within reach.
+        let mut order: Vec<(usize, Rect)> = boxes.iter().filter(|b| !layers[b.0].locked).copied().collect();
+        if let Some(at) = order.iter().position(|b| Some(b.0) == *chosen) {
+            let me = order.remove(at);
+            let mut above = order.split_off(at);
+            order.extend(above.extract_if(.., |b| b.1.w * b.1.h >= me.1.w * me.1.h));
+            order.push(me);
+            order.append(&mut above);
+        }
+        for (i, b) in order {
             let h = self.hit(id("layer", i * 16), turned(b, layers[i].turn).both(view));
             if h.hover {
                 (self.cursor, lit) = (IDC_SIZEALL, Some(i));

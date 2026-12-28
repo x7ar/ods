@@ -598,6 +598,11 @@ impl Ui {
         (h.held || key != 0.0).then_some((now, (h.held && self.input.released) || key != 0.0))
     }
 
+    /// A slider for how loud something is: 1 in the middle, 10 at the end, which 20 dB are.
+    pub fn volume(&mut self, id: u64, r: Rect, volume: f32) -> Option<(f32, bool)> {
+        self.slider(id, r, place(volume)).map(|(at, done)| (gain(at), done))
+    }
+
     /// A big button that shows its hotkey. `icon` is what stands before the text; nothing means a red dot.
     pub fn keyed(&mut self, id: u64, r: Rect, icon: Option<char>, text: &str, key: Key, look: Look) -> bool {
         let hit = self.button(id, r, None, "", look);
@@ -1559,9 +1564,34 @@ fn pick(what: FILEOPENDIALOGOPTIONS, kinds: PCWSTR) -> Option<PathBuf> {
     }
 }
 
+/// Where a volume stands on its slider.
+fn place(volume: f32) -> f32 {
+    if volume <= 1.0 { volume / 2.0 } else { (volume.log10() + 1.0) / 2.0 }
+}
+
+/// The volume at this place of its slider. The middle holds on a little.
+fn gain(at: f32) -> f32 {
+    let v = if (at - 0.5).abs() < 0.02 {
+        1.0
+    } else if at < 0.5 {
+        at * 2.0
+    } else {
+        10f32.powf(at * 2.0 - 1.0)
+    };
+    (v * 20.0).round() / 20.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volumes_and_their_places() {
+        assert_eq!([0.0, 0.25, 0.49, 0.5, 0.51, 1.0].map(super::gain), [0.0, 0.5, 1.0, 1.0, 1.0, 10.0]);
+        for v in [0.0, 0.4, 1.0, 1.25, 3.5, 10.0] {
+            assert!((super::gain(super::place(v)) - v).abs() < 1e-3, "{v}");
+        }
+    }
 
     #[test]
     fn file_names_stay_in_the_folder() {

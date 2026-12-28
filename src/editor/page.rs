@@ -131,7 +131,7 @@ impl Edit {
         let v: Value = serde_json::from_str(text).ok()?;
         let n = |v: &Value| v.as_f64().filter(|n| n.is_finite());
         let part = |p: &Value| Some(Part { a: n(&p[0])?, b: n(&p[1])?, off: p[2].as_bool()? });
-        let track = |t: &Value| Some(Track { volume: n(&t[0])?.clamp(0.0, 2.0) as f32, mute: t[1].as_bool()?, clean: t[2].as_bool()? });
+        let track = |t: &Value| Some(Track { volume: n(&t[0])?.clamp(0.0, 10.0) as f32, mute: t[1].as_bool()?, clean: t[2].as_bool()? });
         let text = |t: &Value| {
             let at = |i: usize, low: f64, high: f64| Some(n(&t[i])?.clamp(low, high));
             let (x, y, size) = (at(1, 0.0, 1.0)? as f32, at(2, 0.0, 1.0)? as f32, at(3, 0.03, 0.25)? as f32);
@@ -873,9 +873,7 @@ impl Ui {
         }
         let h = self.hit(id("picture", 0), view);
         if h.clicked {
-            if e.text.take().is_none() && e.layer.take().is_none() {
-                self.play(e);
-            }
+            self.beside(e);
             e.commit();
         }
         self.cursor = if h.hover { IDC_ARROW } else { self.cursor };
@@ -898,8 +896,8 @@ impl Ui {
                 e.edit.tall = Some((e.grab.a as f32 + moved / (whole.w - view.w).max(1.0)).clamp(0.0, 1.0));
             }
             // Not moved: a click, as anywhere else on the picture.
-            if h.clicked && e.edit.tall == Some(e.grab.a as f32) && e.text.take().is_none() && e.layer.take().is_none() {
-                self.play(e);
+            if h.clicked && e.edit.tall == Some(e.grab.a as f32) {
+                self.beside(e);
             }
             if h.held && self.input.released {
                 e.commit();
@@ -935,10 +933,20 @@ impl Ui {
         self.g().unclip();
     }
 
+    /// A click on the picture beside everything on it. While things are being arranged a missed one must
+    /// not start the clip.
+    fn beside(&mut self, e: &mut Editor) {
+        if e.text.take().is_none() && e.layer.take().is_none() && !e.panel {
+            self.play(e);
+        }
+    }
+
     fn stage_layers(&mut self, e: &mut Editor, view: Rect, t: f64) {
         let shown: Vec<usize> = (0..e.edit.layers.len()).filter(|i| e.edit.layers[*i].on).collect();
         let Some(painter) = e.painter.as_mut().filter(|_| !shown.is_empty()) else { return };
         painter.tape = Some((e.tape.clone(), t));
+        // What shows nothing at this moment, like a song that is paused, could not be found otherwise.
+        painter.arranging = (e.panel || e.layer.is_some()) && !e.player.playing();
         self.g().clip(view);
         let boxes = painter.draw(view, &shown.iter().map(|i| &e.edit.layers[*i]).collect::<Vec<_>>());
         self.g().unclip();
@@ -1016,8 +1024,20 @@ impl Ui {
         }
         self.label(head, "أشياء الاستديو", HEAD, th.text);
         if e.tape.layers.is_empty() {
-            let note = "هذا المقطع ما معه أشياء منفصلة. من صفحة الاستديو اختر \"منفصلة\"، والمقاطع الجاية تقدر تعدلها هنا.";
-            self.g().text(c.top(92.0), note, font(13.0).wrap(), Side::Right, th.muted);
+            let apart = self.state.cfg.layers_apart;
+            let note = if apart {
+                "هذا المقطع انحفظ وما كان معه أشياء. المقاطع الجاية تقدر تعدلها هنا."
+            } else {
+                "الأشياء بهذا المقطع صارت جزء من الفيديو، وما تتحرك."
+            };
+            self.g().text(c.top(50.0), note, font(13.0).wrap(), Side::Right, th.muted);
+            if !apart {
+                if self.button(id("apart-now", 0), c.top(42.0), None, "خلها منفصلة من الحين", Look::Accent) {
+                    self.set("layers_apart", "yes");
+                    self.toast("المقاطع الجاية تقدر تحرك أشياءها من هنا. آخر الدقايق يبدأ من جديد.");
+                }
+                c.top(12.0);
+            }
         } else {
             self.g().text(c.top(50.0), "اللي تغيره هنا لهذا المقطع بس، والاستديو يبقى مثل ما هو.", font(13.0).wrap(), Side::Right, th.muted);
         }
@@ -1394,13 +1414,13 @@ impl Ui {
             self.g().fill(lane, 9.0, fade(color, if on { 0.13 } else { 0.05 }));
             let ink = if on { color } else { th.line };
             // Louder settings show as taller waves.
-            let tall = e.edit.tracks[i].volume.sqrt().min(1.0);
+            let tall = e.edit.tracks[i].volume.sqrt();
             let mut at = time.x + 2.0;
             while at < time.end() - 2.0 {
                 let from = (t_at(at) * PEAKS) as usize;
                 let to = ((t_at(at + 3.0) * PEAKS) as usize).max(from + 1).min(e.peaks[i].len());
                 let loud = e.peaks[i].get(from..to).and_then(|p| p.iter().max()).copied().unwrap_or(0) as f32 / 255.0;
-                let h = (loud * tall * (lane.h - 8.0)).max(1.5);
+                let h = ((loud * tall).min(1.0) * (lane.h - 8.0)).max(1.5);
                 self.g().line(at + 1.0, lane.y + (lane.h - h) / 2.0, at + 1.0, lane.y + (lane.h + h) / 2.0, 2.0, ink);
                 at += 3.0;
             }
@@ -1467,10 +1487,10 @@ impl Ui {
             }
             let percent = row.left(40.0);
             self.tint = Some(if on { color } else { th.muted });
-            let moved = self.slider(id("volume", i), row.pad(9.0, 0.0), track.volume / 2.0);
+            let moved = self.volume(id("volume", i), row.pad(9.0, 0.0), track.volume);
             self.tint = None;
             if let Some((v, done)) = moved {
-                e.edit.tracks[i].volume = (v * 40.0).round() / 20.0;
+                e.edit.tracks[i].volume = v;
                 e.volumes();
                 if done {
                     e.commit();

@@ -130,6 +130,8 @@ impl Codec {
 pub struct Group {
     pub name: String,
     pub apps: Vec<String>,
+    /// How loud it is recorded, in percent of how loud it is.
+    pub volume: u32,
 }
 
 /// Which program is recorded into which track.
@@ -142,6 +144,8 @@ pub struct Route {
 }
 
 pub const MOST_GROUPS: usize = 6;
+/// The highest volume in percent, enough for a player that is turned down inside itself.
+pub const LOUDEST: u32 = 1000;
 
 /// Programs that play again what others play, often together with the microphone. Recorded, they
 /// would put everything into one track. As they are written without spaces and signs.
@@ -163,7 +167,8 @@ const MIXERS: [&str; 13] = [
 
 impl Default for Route {
     fn default() -> Self {
-        let group = |name: &str, apps: &[&str]| Group { name: name.into(), apps: apps.iter().map(|a| a.to_string()).collect() };
+        let group =
+            |name: &str, apps: &[&str]| Group { name: name.into(), apps: apps.iter().map(|a| a.to_string()).collect(), volume: 100 };
         Route {
             groups: vec![
                 group("اللعبة والباقي", &[]),
@@ -212,16 +217,23 @@ impl Route {
         }
     }
 
-    /// `name: a.exe / b.exe | other: c.exe`. No file name can contain these signs.
+    /// `name: a.exe / b.exe | other = 50: c.exe`, where the number is a volume. No file name can contain
+    /// the signs between them.
     pub fn groups_text(&self) -> String {
-        self.groups.iter().map(|g| format!("{}: {}", g.name, g.apps.join(" / ")).trim_end().to_string()).collect::<Vec<_>>().join(" | ")
+        let group = |g: &Group| {
+            let volume = if g.volume == 100 { String::new() } else { format!(" = {}", g.volume) };
+            format!("{}{volume}: {}", g.name, g.apps.join(" / ")).trim_end().to_string()
+        };
+        self.groups.iter().map(group).collect::<Vec<_>>().join(" | ")
     }
 
     fn read_groups(text: &str) -> Option<Vec<Group>> {
         let group = |t: &str| {
             let (name, apps) = t.split_once(':')?;
+            let (name, volume) = name.split_once('=').unwrap_or((name, "100"));
+            let volume = volume.trim().parse().ok().filter(|v| *v <= LOUDEST)?;
             let apps = apps.split('/').map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
-            Some(Group { name: name.trim().into(), apps }).filter(|g| !g.name.is_empty())
+            Some(Group { name: name.trim().into(), apps, volume }).filter(|g| !g.name.is_empty())
         };
         text.split('|').map(group).collect::<Option<Vec<_>>>().filter(|g| g.len() <= MOST_GROUPS)
     }
@@ -254,8 +266,8 @@ pub struct Config {
     /// One per screen: starts and stops its recording.
     pub record_keys: Vec<Key>,
     pub route: Route,
-    /// Make quiet programs as loud as the others.
-    pub even: bool,
+    /// How loud the microphone is recorded, in percent of how loud it is.
+    pub mic_volume: u32,
     /// What is laid over the recorded screens.
     pub layers: Vec<Layer>,
     /// Keep them beside the recording, so that the editor can still move them.
@@ -331,7 +343,7 @@ impl Default for Config {
             hotkeys: vec![Key::f(10), Key::f(9), Key::f(7), Key::f(6)],
             record_keys: [10, 9, 7, 6].map(|n| Key { mods: MOD_CONTROL.0, ..Key::f(n) }).to_vec(),
             route: Route::default(),
-            even: true,
+            mic_volume: 100,
             layers: vec![],
             layers_apart: false,
             hidden: vec![],
@@ -399,12 +411,16 @@ impl Config {
             ("", "cursor", yes(self.cursor).into()),
             ("", "mic", yes(self.mic).into()),
             ("اسم المايك، وفاضي يعني مايك ويندوز", "mic_device", self.mic_device.clone()),
+            ("مستوى المايك، و100 يعني مثل ما هو", "mic_volume", self.mic_volume.to_string()),
             ("صوت المايك: mono أو stereo أو left أو right", "mic_mode", mic_mode.into()),
             ("زر حفظ آخر الدقايق لكل شاشة بالترتيب: الأولى هي الشاشة الأساسية، وnone يعني بدون زر", "hotkeys", keys(&self.hotkeys)),
             ("زر يبدأ تسجيل كل شاشة ويوقفه", "record_keys", keys(&self.record_keys)),
-            ("مجموعات الأصوات، وكل مجموعة بمسار لحالها. الأولى تاخذ أي برنامج مو مكتوب", "groups", self.route.groups_text()),
+            (
+                "مجموعات الأصوات، وكل مجموعة بمسار لحالها. الأولى تاخذ أي برنامج مو مكتوب، و\"= 50\" بعد الاسم يعني نص الصوت",
+                "groups",
+                self.route.groups_text(),
+            ),
             ("برامج ما ينسجل صوتها", "skip", self.route.skip.join(" / ")),
-            ("يرفع صوت البرامج الواطية بالتسجيل", "even", yes(self.even).into()),
             ("طبقات الاستديو، ترتبها من صفحة الاستديو", "layers", studio::write(&self.layers)),
             ("yes يخليها منفصلة عن الفيديو، عشان تحركها من المحرر", "layers_apart", yes(self.layers_apart).into()),
             ("برامج ما تظهر بالتسجيل أبد", "hidden", self.hidden.join(" | ")),
@@ -499,12 +515,14 @@ impl Config {
             "cursor" => self.cursor = yes()?,
             "mic" => self.mic = yes()?,
             "mic_device" => self.mic_device = v.into(),
+            "mic_volume" => self.mic_volume = number(v, 0, LOUDEST)?,
             "autostart" => self.autostart = yes()?,
             "mic_mode" => self.mic_mode = MicMode::ALL.iter().find(|m| m.1 == v).ok_or_else(bad)?.0,
             "hotkeys" => self.hotkeys = keys()?,
             "record_keys" => self.record_keys = keys()?,
             "groups" => self.route.groups = Route::read_groups(v).ok_or_else(bad)?,
-            "even" => self.even = yes()?,
+            // Files from 1.7, which raised quiet programs by itself.
+            "even" => {}
             "layers" => self.layers = studio::read(v).ok_or_else(bad)?,
             "layers_apart" => self.layers_apart = yes()?,
             "hidden" => self.hidden = list(&['|']),
@@ -559,6 +577,8 @@ mod tests {
             "groups =",
             "groups = a",
             "groups = : x.exe",
+            "groups = a = x:",
+            "groups = a = 5000:",
             "groups = a:|b:|c:|d:|e:|f:|g:",
             "fps = 0",
             "fps =",
@@ -586,12 +606,12 @@ mod tests {
             "fps = 120, 30, 60",
             "autostart = no",
             "folder = D:\\a b",
-            "groups = لعبة: | صوت, 2: a b.exe / c,d.exe",
+            "groups = لعبة: | صوت, 2 = 350: a b.exe / c,d.exe",
             "skip = x.exe / y.exe",
             "hidden = a b.exe | c.exe",
             "layers = 1;text;yes;0.5000;0.1000;0.0500;0;1;0;0.35;yes/0.50/90.0/0.2500/0.10/-/no;هلا%20والله",
             "layers_apart = yes",
-            "even = no",
+            "mic_volume = 60",
             "note_look = 4",
             "note_place = 5",
             "notes_record = yes",

@@ -6,6 +6,7 @@ use crate::record::sessions::Sessions;
 use crate::ui::gfx::*;
 use crate::ui::pages::{CROSS, EDIT, MIC, PLUS, TRASH};
 use crate::ui::pictures::Pic;
+use crate::ui::watch::LOUD;
 use crate::ui::*;
 use std::time::Duration;
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
@@ -172,7 +173,7 @@ impl Ui {
             let mut inside = false;
             for line in cards.chunks(per_row) {
                 let most = line.iter().flatten().map(|i| lists[*i].len()).max().unwrap_or(0).max(1);
-                let mut row = col.top(116.0 + most as f32 * 48.0);
+                let mut row = col.top(152.0 + most as f32 * 48.0);
                 col.top(gap);
                 for card in line {
                     let cell = row.right(w);
@@ -187,18 +188,6 @@ impl Ui {
             if u.input.pressed && !inside {
                 u.carry = None;
             }
-            col.top(6.0);
-            let card = col.top(74.0);
-            u.card(card);
-            let mut row = card.pad(20.0, 0.0);
-            let on = u.state.cfg.even;
-            if u.toggle(id("even", 0), row.left(46.0), on) {
-                u.set("even", if on { "no" } else { "yes" });
-            }
-            let mut words = row.middle(row.w, 48.0);
-            u.label(words.top(26.0), "وازن الأصوات", HEAD, th.text);
-            u.label(words, "البرنامج اللي صوته واطي عندك ينسمع بالمقطع زين. ما يغيّر اللي تسمعه أنت.", SMALL, th.muted);
-            col.top(gap);
             u.microphone(col);
         });
         self.carried();
@@ -264,6 +253,21 @@ impl Ui {
         c.top(8.0);
 
         let foot = c.bottom(26.0);
+        let mut row = c.bottom(36.0);
+        if let Some(g) = group {
+            self.g().icon(row.right(20.0), LOUD, 14.0, th.muted);
+            self.g().text(row.left(46.0), &format!("{}%", g.volume), font(13.0).bold(), Side::Left, th.text);
+            self.tint = Some(color);
+            let moved = self.volume(id("group-volume", i), row.pad(9.0, 0.0), g.volume as f32 / 100.0);
+            self.tint = None;
+            if let Some((v, done)) = moved {
+                self.state.cfg.route.groups[i].volume = (v * 100.0).round() as u32;
+                self.again = true;
+                if done {
+                    self.save_route(|_| {});
+                }
+            }
+        }
         for (k, app) in apps.iter().enumerate() {
             let exe = &app.exe;
             let row = c.top(48.0).pad(0.0, 3.0);
@@ -363,7 +367,7 @@ impl Ui {
                 .find(free)
                 .unwrap();
             self.save_route(|r| {
-                r.groups.push(Group { name, apps: vec![] });
+                r.groups.push(Group { name, apps: vec![], volume: 100 });
                 if let Some(exe) = first {
                     r.put(&exe, Some(r.groups.len() - 1));
                 }
@@ -378,7 +382,7 @@ impl Ui {
         let mics = self.state.mics.clone();
         let open = self.open == id("mic_list", 0) && cfg.mic;
         let list = if open { 16.0 + 40.0 * (mics.len() + 1) as f32 } else { 0.0 };
-        let card = col.top(74.0 + if cfg.mic { 132.0 } else { 0.0 } + list);
+        let card = col.top(74.0 + if cfg.mic { 198.0 } else { 0.0 } + list);
         self.card(card);
         let mut c = card.pad(20.0, 0.0);
         let mut head = c.top(74.0);
@@ -408,6 +412,16 @@ impl Ui {
         let at = MicMode::ALL.iter().position(|m| m.0 == cfg.mic_mode);
         if let Some(i) = self.choice(id("mic_mode", 0), row.left(340.0), &["Mono", "Stereo", "يسار", "يمين"], at) {
             self.set("mic_mode", MicMode::ALL[i].1);
+        }
+        let mut row = self.row(&mut c, "مستوى المايك", "100% يعني مثل ما هو. نزّله إذا صوتك يغطي على البرامج.");
+        self.g().text(row.left(46.0), &format!("{}%", cfg.mic_volume), font(15.0).heavy(), Side::Left, th.text);
+        if let Some((v, done)) = self.volume(id("mic-volume", 0), row.left(285.0), cfg.mic_volume as f32 / 100.0) {
+            let v = (v * 100.0).round() as u32;
+            self.state.cfg.mic_volume = v;
+            self.again = true;
+            if done {
+                self.set("mic_volume", v);
+            }
         }
         let mut row = self.row(&mut c, "أي مايك", "");
         let same = "نفس مايك ويندوز";
