@@ -432,7 +432,7 @@ const TABLE: &[(&str, &str)] = &[
     ("املأ الشاشة", "Fill screen"),
     ("الشكل والمكان", "Look and place"),
     ("المكان", "Place"),
-    ("الشفافية", "Fade"),
+    ("الشفافية", "Transparency"),
     ("الميلان", "Turn"),
     ("الزوايا", "Corners"),
     ("الإطار", "Border"),

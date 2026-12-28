@@ -711,6 +711,17 @@ impl Ui {
         if let Some(v) = self.slide(&mut c, "الحجم", id("layer-size", i), part, &mut sliding) {
             l.size = low + v * v * (high - low);
         }
+        // Not for a blur, which would then show what it covers.
+        if l.kind != Kind::Blur {
+            let mut row = c.top(40.0);
+            self.label(row.right(if lang::english() { 92.0 } else { 64.0 }), "الشفافية", BODY, self.th.text);
+            let faded = 1.0 - l.alpha;
+            self.g().text(row.left(40.0), &format!("{:.0}%", faded * 100.0), font(13.0), Side::Left, self.th.muted);
+            if let Some((v, end)) = self.slider(id("layer-alpha", i), row.pad(9.0, 0.0), faded / 0.95) {
+                l.alpha = 1.0 - (v * 95.0).round() / 100.0;
+                sliding = Some(end);
+            }
+        }
         if self.layer_tab == 0 {
             self.layer_kind(&mut c, i, &mut l, &mut sliding, least);
         } else {
@@ -745,15 +756,12 @@ impl Ui {
             }
         }
         c.top(8.0);
-        if l.kind != Kind::Blur {
-            if let Some(v) = self.slide(c, "الشفافية", id("layer-alpha", i), (1.0 - l.alpha) / 0.95, sliding) {
-                l.alpha = 1.0 - v * 0.95;
-            }
-            if let Some(v) = self.slide(c, "الميلان", id("layer-turn", i), l.turn / 360.0 + 0.5, sliding) {
-                // It holds on to the eighths of a full turn.
-                let (turn, eighth) = ((v - 0.5) * 360.0, ((v - 0.5) * 8.0).round() * 45.0);
-                l.turn = if (turn - eighth).abs() < 5.0 { eighth } else { turn.round() };
-            }
+        if l.kind != Kind::Blur
+            && let Some(v) = self.slide(c, "الميلان", id("layer-turn", i), l.turn / 360.0 + 0.5, sliding)
+        {
+            // It holds on to the eighths of a full turn.
+            let (turn, eighth) = ((v - 0.5) * 360.0, ((v - 0.5) * 8.0).round() * 45.0);
+            l.turn = if (turn - eighth).abs() < 5.0 { eighth } else { turn.round() };
         }
         if !l.free() {
             return;
