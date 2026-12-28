@@ -190,7 +190,8 @@ fn run() -> Result<()> {
             if turn.is_multiple_of(20) {
                 let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
-            std::thread::sleep(Duration::from_millis(90));
+            // Unlike sleeping, this answers whoever asks the window something.
+            MsgWaitForMultipleObjects(None, false, 90, QS_ALLINPUT);
         };
         let _ = DestroyWindow(hwnd);
         done

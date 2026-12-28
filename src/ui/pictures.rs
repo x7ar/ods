@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use windows::Win32::Foundation::{HWND, SIZE};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::*;
 use windows::core::*;
@@ -109,6 +110,29 @@ impl Pictures {
 
     pub fn clear(&mut self) {
         self.slots.clear();
+    }
+}
+
+/// The pixels of a picture file, at most `most` along its longer side. `format` is one of WIC's with
+/// four bytes for each pixel, BGRA.
+pub fn decode(file: &[u8], most: u32, format: &GUID) -> Result<Pixels> {
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = wic.CreateStream()?;
+        stream.InitializeFromMemory(file)?;
+        let from = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        let frame = from.GetFrame(0)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h)?;
+        let less = (most as f32 / w.max(h).max(1) as f32).min(1.0);
+        let small = wic.CreateBitmapScaler()?;
+        let (w, h) = (((w as f32 * less) as u32).max(1), ((h as f32 * less) as u32).max(1));
+        small.Initialize(&frame, w, h, WICBitmapInterpolationModeFant)?;
+        let to = wic.CreateFormatConverter()?;
+        to.Initialize(&small, format, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        to.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
+        Ok((w, h, pixels))
     }
 }
 

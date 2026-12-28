@@ -1,19 +1,21 @@
 //! Draws the layers, on a recorded picture as well as on the page where they are arranged.
 use crate::record::audio;
 use crate::studio::figure::{Figure, Pose};
-use crate::studio::{INKS, Kind, Layer, PULSE, TO_LEFT, TO_RIGHT, TYPED, camera};
+use crate::studio::model::{self, Act, Body};
+use crate::studio::music::{self, Song};
+use crate::studio::{INKS, Kind, Layer, OWN, PULSE, TO_LEFT, TO_RIGHT, TYPED, camera};
 use crate::ui::gfx::*;
+use crate::ui::pictures::{Pixels, decode};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
-use windows::Win32::Foundation::{GENERIC_READ, POINT};
+use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
-use windows::Win32::Graphics::Imaging::*;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::Graphics::Imaging::GUID_WICPixelFormat32bppPBGRA;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
@@ -31,6 +33,10 @@ pub const WIDE: u32 = 1;
 /// The looks of a text.
 pub const OUTLINED: u32 = 0;
 pub const BOXED: u32 = 1;
+
+/// The looks of a song. The first one is a card.
+pub const STRIP: u32 = 1;
+pub const COVER: u32 = 2;
 
 const KEY: f32 = 56.0;
 const GAP: f32 = 6.0;
@@ -103,6 +109,9 @@ fn shape(l: &Layer) -> f32 {
         (Kind::Keys, BOARD) => 400.0 / 304.0,
         (Kind::Keys, MOUSE) => 150.0 / 230.0,
         (Kind::Keys, _) => 590.0 / 70.0,
+        (Kind::Music, STRIP) => 440.0 / 64.0,
+        (Kind::Music, COVER) => 300.0 / 392.0,
+        (Kind::Music, _) => 440.0 / 132.0,
         _ => 1.0,
     }
 }
@@ -115,6 +124,13 @@ pub struct Painter {
     drawn: Instant,
     step: f32,
     figure: Option<(Figure, ID2D1Bitmap1)>,
+    /// Figures from files; the inner nothing means the graphics card would not take one.
+    models: HashMap<String, (Arc<model::Slot>, Option<Option<(Body, ID2D1Bitmap1)>>)>,
+    music: Option<Arc<music::Feed>>,
+    /// The cover of the song as it was last made into a bitmap.
+    cover: Option<(Arc<Pixels>, ID2D1Bitmap)>,
+    /// They are being arranged, so what would be hidden now is shown as well.
+    pub arranging: bool,
     images: HashMap<String, Option<ID2D1Bitmap>>,
     cameras: HashMap<String, (Arc<camera::Feed>, u64, Option<ID2D1Bitmap>)>,
     /// How much each key glows.
@@ -138,6 +154,10 @@ impl Painter {
             drawn: now,
             step: 0.0,
             figure: None,
+            models: HashMap::new(),
+            music: None,
+            cover: None,
+            arranging: false,
             images: HashMap::new(),
             cameras: HashMap::new(),
             glow: HashMap::new(),
@@ -154,6 +174,10 @@ impl Painter {
         self.step = self.drawn.elapsed().as_secs_f32().min(0.2);
         self.drawn = Instant::now();
         self.cameras.retain(|name, _| layers.iter().any(|l| l.kind == Kind::Camera && l.text == *name));
+        self.models.retain(|path, _| layers.iter().any(|l| l.kind == Kind::Figure && l.style >= OWN && l.text == *path));
+        if !layers.iter().any(|l| l.kind == Kind::Music) {
+            (self.music, self.cover) = (None, None);
+        }
         layers.iter().map(|l| self.layer(area, l)).collect()
     }
 
@@ -191,6 +215,7 @@ impl Painter {
             Kind::Camera => self.camera(r, l),
             Kind::Keys => self.keys(r, l.style),
             Kind::Figure => self.figure(r, l),
+            Kind::Music => self.song(r, l.style),
             Kind::Text => {}
         }
         r
@@ -265,24 +290,10 @@ impl Painter {
         if let Some(b) = self.images.get(path) {
             return b.clone();
         }
+        // Never larger than a screen could show.
         let load = || -> Result<ID2D1Bitmap> {
-            unsafe {
-                let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-                let from = wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
-                let frame = from.GetFrame(0)?;
-                let (mut w, mut h) = (0, 0);
-                frame.GetSize(&mut w, &mut h)?;
-                // Never larger than a screen could show.
-                let less = (2048.0 / w.max(h).max(1) as f32).min(1.0);
-                let small = wic.CreateBitmapScaler()?;
-                let (w, h) = (((w as f32 * less) as u32).max(1), ((h as f32 * less) as u32).max(1));
-                small.Initialize(&frame, w, h, WICBitmapInterpolationModeFant)?;
-                let to = wic.CreateFormatConverter()?;
-                to.Initialize(&small, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
-                let mut pixels = vec![0u8; (w * h * 4) as usize];
-                to.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
-                self.canvas.bitmap(w, h, &pixels)
-            }
+            let (w, h, pixels) = decode(&std::fs::read(path)?, 2048, &GUID_WICPixelFormat32bppPBGRA)?;
+            self.canvas.bitmap(w, h, &pixels)
         };
         let made = if path.is_empty() { None } else { load().inspect_err(|e| crate::log(&format!("{path}: {e}"))).ok() };
         self.images.insert(path.into(), made.clone());
@@ -425,19 +436,19 @@ impl Painter {
 
     // ---- The figure ----
 
-    fn figure(&mut self, r: Rect, l: &Layer) {
-        if self.figure.is_none() {
-            let Ok(f) = Figure::new(&self.device) else { return };
-            let how = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-                dpiX: 96.0,
-                dpiY: 96.0,
-                ..Default::default()
-            };
-            let made = f.texture.cast::<IDXGISurface>().and_then(|s| unsafe { self.context.CreateBitmapFromDxgiSurface(&s, Some(&how)) });
-            let Ok(b) = made else { return };
-            self.figure = Some((f, b));
-        }
+    /// A picture on the graphics card, for Direct2D to draw.
+    fn over(&self, texture: &ID3D11Texture2D) -> Result<ID2D1Bitmap1> {
+        let how = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        unsafe { self.context.CreateBitmapFromDxgiSurface(&texture.cast::<IDXGISurface>()?, Some(&how)) }
+    }
+
+    /// What a figure does now: it follows the voice, the mouse and the keys.
+    fn act(&mut self, l: &Layer) -> Act {
         let time = self.begin.elapsed().as_secs_f32();
         let loud = audio::voice().unwrap_or(0.0);
         // Speech is around -20 dB, which should open the mouth well.
@@ -455,16 +466,38 @@ impl Painter {
         let clicking = [0x01, 0x02, 0x04].into_iter().any(down);
         self.left = self.ease(self.left, typing as u8 as f32, 26.0);
         self.right = self.ease(self.right, clicking as u8 as f32, 26.0);
-        let blink = 1.0 - ((time % 3.7 - 0.09).abs() / 0.09).min(1.0);
-        let c = rgb(INKS[l.ink as usize % INKS.len()]);
-        let pose = Pose {
+        Act {
             time,
             mouth: self.voice,
+            blink: 1.0 - ((time % 3.7 - 0.09).abs() / 0.09).min(1.0),
             look: self.look,
-            who: l.style as f32,
-            blink,
             left: self.left,
             right: self.right,
+            turned: (l.speed - 0.5) * std::f32::consts::TAU,
+            motion: l.motion,
+            view: l.style.saturating_sub(OWN),
+        }
+    }
+
+    fn figure(&mut self, r: Rect, l: &Layer) {
+        let act = self.act(l);
+        if l.style >= OWN {
+            return self.model(r, l, &act);
+        }
+        if self.figure.is_none() {
+            let Ok(f) = Figure::new(&self.device) else { return };
+            let Ok(b) = self.over(&f.texture) else { return };
+            self.figure = Some((f, b));
+        }
+        let c = rgb(INKS[l.ink as usize % INKS.len()]);
+        let pose = Pose {
+            time: act.time,
+            mouth: act.mouth,
+            look: act.look,
+            who: l.style as f32,
+            blink: act.blink,
+            left: act.left,
+            right: act.right,
             fur: [c.r, c.g, c.b, 1.0],
         };
         let Some((f, bitmap)) = &self.figure else { return };
@@ -473,6 +506,143 @@ impl Painter {
         f.draw(&pose);
         if let Ok(b) = bitmap.cast::<ID2D1Bitmap>() {
             self.canvas.stretch(r, &b, 1.0);
+        }
+    }
+
+    /// A figure from a file. Until it is read, and if it cannot be, there is only a sign while arranging.
+    fn model(&mut self, r: Rect, l: &Layer, act: &Act) {
+        let slot = match self.models.get(&l.text) {
+            Some(m) => m.0.clone(),
+            None if l.text.is_empty() => Arc::default(),
+            None => self.models.entry(l.text.clone()).or_insert_with(|| (model::open(&l.text), None)).0.clone(),
+        };
+        let Some(Ok(m)) = slot.get() else {
+            if self.arranging {
+                self.empty(r, '\u{e77b}');
+            }
+            return;
+        };
+        if self.models.get(&l.text).is_some_and(|e| e.1.is_none()) {
+            let made = Body::new(&self.device, m).and_then(|b| self.over(&b.texture).map(|o| (b, o)));
+            let made = made.inspect_err(|e| crate::log(&format!("{}: {e}", l.text))).ok();
+            self.models.entry(l.text.clone()).and_modify(|e| e.1 = Some(made));
+        }
+        let Some((_, Some(Some((body, bitmap))))) = self.models.get(&l.text) else { return };
+        let _ = unsafe { self.context.Flush(None, None) };
+        body.draw(m, act);
+        if let Ok(b) = bitmap.cast::<ID2D1Bitmap>() {
+            self.canvas.stretch(r, &b, 1.0);
+        }
+    }
+
+    // ---- The song ----
+
+    /// One line that moves back and forth if it is too long.
+    fn ticker(&self, r: Rect, text: &str, f: Font, ink: Color, side: Side) {
+        let (c, side) = (&self.canvas, if side == Side::Left && is_arabic(text) { Side::Right } else { side });
+        let w = c.width(text, f);
+        if w <= r.w {
+            return c.text(r, text, f, side, ink);
+        }
+        let more = w - r.w;
+        // It rests at both ends.
+        let way = more / (f.size * 1.6);
+        let t = self.begin.elapsed().as_secs_f32() % (way * 2.0 + 5.0);
+        let part = ((t - 2.5).clamp(0.0, way) - (t - way - 5.0).clamp(0.0, way)) / way;
+        let part = if is_arabic(text) { 1.0 - part } else { part };
+        c.clip(r);
+        c.text(Rect { x: r.x - more * part, w: w + 2.0, ..r }, text, f, Side::Left, ink);
+        c.unclip();
+    }
+
+    /// The cover, or a note where there is none.
+    fn sleeve(&self, r: Rect, radius: f32) {
+        match &self.cover {
+            Some((_, b)) => self.canvas.image(r, radius, b),
+            None => {
+                self.canvas.fill(r, radius, fade(rgb(0xffffff), 0.12));
+                self.canvas.icon(r, '\u{ec4f}', r.h * 0.42, fade(rgb(0xffffff), 0.8));
+            }
+        }
+    }
+
+    /// Bars that dance while it plays.
+    fn bars(&self, r: Rect, playing: bool) {
+        let (time, w) = (self.begin.elapsed().as_secs_f32(), r.w / 7.0);
+        for i in 0..4 {
+            let k = i as f32;
+            let wave = (time * (5.1 + k * 1.3) + k * 1.9).sin() * 0.5 + (time * (3.3 + k * 0.7) + k).sin() * 0.5;
+            let h = r.h * if playing { 0.55 + 0.42 * wave } else { 0.18 };
+            self.canvas.fill(Rect::new(r.x + k * w * 2.0, r.foot() - h, w, h), w / 2.0, rgb(0x1ed760));
+        }
+    }
+
+    fn song(&mut self, r: Rect, style: u32) {
+        let feed = self.music.get_or_insert_with(music::open).clone();
+        let song = feed.song.lock().unwrap().clone().filter(|s| s.playing || self.arranging);
+        if song.is_none() && !self.arranging {
+            return;
+        }
+        let words = |t: &str| crate::lang::tr(t).to_string();
+        let song = song.unwrap_or_else(|| Song::none(words("اسم الأغنية"), words("شغّل أغنية في Spotify")));
+        match &song.cover {
+            Some(p) if self.cover.as_ref().is_none_or(|c| !Arc::ptr_eq(&c.0, p)) => {
+                self.cover = self.canvas.bitmap(p.0, p.1, &p.2).ok().map(|b| (p.clone(), b));
+            }
+            None => self.cover = None,
+            _ => {}
+        }
+        let c = &self.canvas;
+        let [red, green, blue] = song.tint;
+        let tint = Color { r: red, g: green, b: blue, a: 1.0 };
+        let (white, soft) = (rgb(0xffffff), fade(rgb(0xffffff), 0.72));
+        let u = r.h / [132.0, 64.0, 392.0][style.min(COVER) as usize];
+        let radius = 20.0 * u;
+        c.shade(r, radius, blend(tint, rgb(0x0d0e12), 0.45), blend(tint, rgb(0x0d0e12), 0.78));
+        c.frame(r, radius, 1.2 * u, fade(white, 0.14));
+        let line = |r: Rect| {
+            c.fill(r, r.h, fade(white, 0.22));
+            let part = if song.length > 0.0 { (song.at() / song.length) as f32 } else { 0.0 };
+            c.fill(Rect { w: (r.w * part).max(r.h), ..r }, r.h, white);
+        };
+        let clock = |s: f64| crate::ui::pages::clock(s as i64);
+        let small = font(12.5 * u).bold();
+        match style {
+            STRIP => {
+                let mut row = r.pad(9.0 * u, 9.0 * u);
+                self.sleeve(row.left(46.0 * u), 12.0 * u);
+                row.left(12.0 * u);
+                self.bars(row.right(24.0 * u).middle(24.0 * u, 20.0 * u), song.playing);
+                row.right(14.0 * u);
+                self.ticker(row.top(25.0 * u), &song.title, font(16.5 * u).heavy(), white, Side::Left);
+                self.ticker(row, &song.artist, font(13.0 * u), soft, Side::Left);
+            }
+            COVER => {
+                let mut c = r.pad(16.0 * u, 16.0 * u);
+                self.sleeve(c.top(268.0 * u), 14.0 * u);
+                c.top(10.0 * u);
+                self.ticker(c.top(32.0 * u), &song.title, font(21.0 * u).heavy(), white, Side::Center);
+                self.ticker(c.top(22.0 * u), &song.artist, font(15.0 * u), soft, Side::Center);
+                line(c.top(18.0 * u).middle(c.w, 4.0 * u));
+            }
+            _ => {
+                let mut row = r.pad(14.0 * u, 14.0 * u);
+                self.sleeve(row.left(104.0 * u), 12.0 * u);
+                row.left(16.0 * u);
+                row.right(4.0 * u);
+                row.top(4.0 * u);
+                let mut head = row.top(32.0 * u);
+                self.bars(head.right(26.0 * u).middle(26.0 * u, 20.0 * u), song.playing);
+                head.right(12.0 * u);
+                self.ticker(head, &song.title, font(21.0 * u).heavy(), white, Side::Left);
+                self.ticker(row.top(24.0 * u), &song.artist, font(15.0 * u), soft, Side::Left);
+                row.top(10.0 * u);
+                line(row.top(5.0 * u));
+                row.top(3.0 * u);
+                let times = row.top(20.0 * u);
+                c.text(times, &clock(song.at()), small, Side::Left, soft);
+                c.text(times, &clock(song.length), small, Side::Right, soft);
+            }
         }
     }
 }

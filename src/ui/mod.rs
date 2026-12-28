@@ -163,6 +163,8 @@ pub struct State {
     /// (program, title of its window).
     pub programs: Vec<(String, String)>,
     pub mics: Vec<String>,
+    /// The names of the user's own sounds.
+    pub sounds: Vec<String>,
     /// The number of a newer version, and whether it is being installed.
     pub update: Option<String>,
     pub updating: bool,
@@ -248,6 +250,8 @@ pub struct Ui {
     pub carry: Option<Carry>,
     /// The group whose name is being changed.
     pub naming: Option<usize>,
+    /// The sound whose name is being changed, and the new name so far.
+    pub sound_name: Option<(String, String)>,
     pub studio: studio::Studio,
     pub pics: Pictures,
     pub logo: Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap>,
@@ -338,7 +342,7 @@ impl Ui {
         self.page = page;
         self.open = 0;
         self.deleting = None;
-        (self.carry, self.naming) = (None, None);
+        (self.carry, self.naming, self.sound_name) = (None, None, None);
         self.values.insert(id("page", 0), 0.0);
         self.again = true;
         self.send("refresh");
@@ -350,6 +354,20 @@ impl Ui {
         let out = draw(self);
         self.g().words.set(true);
         out
+    }
+
+    /// The user has picked this file; `what` is the command that asked for it.
+    pub fn picked(&mut self, what: &str, file: PathBuf) {
+        match what {
+            "sound" => {
+                std::thread::spawn(move || match crate::chime::add(&file) {
+                    // The command plays it, and the window learns of it.
+                    Ok(name) => later(move |u| u.set("sound_saved", name)),
+                    Err(e) => later(move |u| u.toast(say!("ما قدرت أستخدم هذا الصوت: {e}", "This sound cannot be used: {e}"))),
+                });
+            }
+            _ => self.pictured(if what == "model" { crate::studio::Kind::Figure } else { crate::studio::Kind::Image }, file),
+        }
     }
 
     // ---- What the mouse and keyboard do to a box ----
@@ -719,8 +737,9 @@ impl Ui {
             let color = |c: Color| COLORREF(u32::from_le_bytes([(c.r * 255.0) as u8, (c.g * 255.0) as u8, (c.b * 255.0) as u8, 0]));
             let (ink, back) = (color(self.th.text), color(self.th.field));
             let text = HSTRING::from(text.replace('\n', "\r\n"));
-            let scroll = if lines { ES_AUTOVSCROLL } else { ES_AUTOHSCROLL };
-            // Even a single line takes the Enter key, which then shows up in the text.
+            let scroll = if lines { ES_AUTOVSCROLL } else { ES_AUTOVSCROLL | ES_AUTOHSCROLL };
+            // Even a single line takes the Enter key, which then shows up in the text. Without the
+            // vertical one it would refuse a second line and Enter would do nothing.
             let reading = if crate::lang::english() { WINDOW_EX_STYLE(0) } else { WS_EX_RTLREADING };
             let style = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WINDOW_STYLE((ES_MULTILINE | scroll | ES_WANTRETURN | ES_RIGHT) as u32);
             unsafe {
@@ -975,6 +994,7 @@ fn create(main: HWND) -> Result<()> {
             ear: None,
             carry: None,
             naming: None,
+            sound_name: None,
             studio: studio::Studio::default(),
             pics: Pictures::new(hwnd),
             logo: None,
@@ -1266,6 +1286,7 @@ pub fn push(app: &App) {
         },
         programs: programs(),
         mics: crate::record::audio::microphones(),
+        sounds: crate::chime::own(),
         update: app.update.as_ref().map(|n| n.version.clone()),
         updating: app.updating,
     };
@@ -1320,11 +1341,14 @@ pub fn describe(name: &str) -> (Kind, Option<u32>) {
 fn programs() -> Vec<(String, String)> {
     unsafe extern "system" fn add(h: HWND, out: LPARAM) -> BOOL {
         unsafe {
-            let mut title = [0u16; 200];
+            let (mut title, mut pid) = ([0u16; 200], 0);
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            // Asking our own windows for their title waits until their threads answer.
+            if pid == std::process::id() || !IsWindowVisible(h).as_bool() {
+                return true.into();
+            }
             let n = GetWindowTextW(h, &mut title) as usize;
-            if n > 0 && IsWindowVisible(h).as_bool() {
-                let mut pid = 0;
-                GetWindowThreadProcessId(h, Some(&mut pid));
+            if n > 0 {
                 (*(out.0 as *mut Vec<(u32, String)>)).push((pid, String::from_utf16_lossy(&title[..n])));
             }
         }
@@ -1335,7 +1359,7 @@ fn programs() -> Vec<(String, String)> {
     let procs = crate::record::audio::processes();
     let mut list: Vec<(String, String)> = Vec::new();
     for (pid, title) in windows {
-        let Some(p) = procs.iter().find(|p| p.0 == pid && pid != std::process::id()) else { continue };
+        let Some(p) = procs.iter().find(|p| p.0 == pid) else { continue };
         let system = ["explorer.exe", "TextInputHost.exe", "ApplicationFrameHost.exe", "SystemSettings.exe"];
         if !system.iter().any(|s| p.2.eq_ignore_ascii_case(s)) && !list.iter().any(|l| l.0 == p.2) {
             list.push((p.2.clone(), title));
@@ -1362,19 +1386,23 @@ pub fn recycle(path: &Path) -> bool {
 }
 
 pub fn pick_folder() -> Option<PathBuf> {
-    pick(FOS_PICKFOLDERS)
+    pick(FOS_PICKFOLDERS, PCWSTR::null())
 }
 
-pub fn pick_picture() -> Option<PathBuf> {
-    pick(FOS_FILEMUSTEXIST)
+pub const PICTURES: PCWSTR = w!("*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp");
+pub const SOUNDS: PCWSTR = w!("*.mp3;*.wav;*.m4a;*.aac;*.ogg;*.opus;*.flac;*.wma;*.mp4");
+pub const MODELS: PCWSTR = w!("*.glb;*.vrm");
+
+/// `kinds` is one of the lists above.
+pub fn pick_file(kinds: PCWSTR) -> Option<PathBuf> {
+    pick(FOS_FILEMUSTEXIST, kinds)
 }
 
-fn pick(what: FILEOPENDIALOGOPTIONS) -> Option<PathBuf> {
+fn pick(what: FILEOPENDIALOGOPTIONS, kinds: PCWSTR) -> Option<PathBuf> {
     unsafe {
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
         d.SetOptions(what | FOS_FORCEFILESYSTEM).ok()?;
         if what == FOS_FILEMUSTEXIST {
-            let kinds = w!("*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp");
             d.SetFileTypes(&[Common::COMDLG_FILTERSPEC { pszName: kinds, pszSpec: kinds }]).ok()?;
         }
         d.Show(Some(WINDOW.get())).ok()?;

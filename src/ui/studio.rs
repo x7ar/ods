@@ -3,9 +3,9 @@
 use crate::lang;
 use crate::studio::hide::Watcher;
 use crate::studio::paint::{LATEST, Painter};
-use crate::studio::{self, INKS, Kind, Layer, STILL, camera};
+use crate::studio::{self, INKS, Kind, Layer, OWN, STILL, camera, model};
 use crate::ui::gfx::*;
-use crate::ui::pages::{TRASH, screen_name};
+use crate::ui::pages::{FOLDER, PLAY, TRASH, screen_name};
 use crate::ui::pictures::Pic;
 use crate::ui::*;
 
@@ -14,6 +14,7 @@ const LETTERS: char = '\u{e8d2}';
 const PICTURE: char = '\u{eb9f}';
 const KEYS: char = '\u{e765}';
 const FACE: char = '\u{e76e}';
+const NOTE: char = '\u{ec4f}';
 const MOST_LAYERS: usize = 8;
 
 #[derive(Default)]
@@ -42,6 +43,7 @@ fn face(kind: Kind) -> (char, &'static str) {
         Kind::Image => (PICTURE, "صورة"),
         Kind::Keys => (KEYS, "كيبورد وماوس"),
         Kind::Figure => (FACE, "شخصية 3D"),
+        Kind::Music => (NOTE, "أغنية Spotify"),
     }
 }
 
@@ -50,17 +52,20 @@ impl Ui {
         self.set("layers", studio::write(&self.state.cfg.layers));
     }
 
-    /// The user has picked this picture for the chosen layer, or for a new one.
-    pub fn pictured(&mut self, path: PathBuf) {
+    /// The user has picked this file for the chosen layer, or for a new one.
+    pub fn pictured(&mut self, kind: Kind, path: PathBuf) {
         let (text, screen) = (path.to_string_lossy().into_owned(), self.studio.screen as u32 + 1);
         let layers = &mut self.state.cfg.layers;
-        match self.studio.chosen.and_then(|i| layers.get_mut(i)).filter(|l| l.kind == Kind::Image) {
-            Some(l) => l.text = text,
-            None => {
-                layers.push(Layer::new(screen, Kind::Image, &text));
-                self.studio.chosen = Some(layers.len() - 1);
-            }
+        let at = self.studio.chosen.filter(|i| layers.get(*i).is_some_and(|l| l.kind == kind)).unwrap_or_else(|| {
+            layers.push(Layer::new(screen, kind, ""));
+            layers.len() - 1
+        });
+        let l = &mut layers[at];
+        l.text = text;
+        if kind == Kind::Figure {
+            (l.style, l.motion, l.speed) = (l.style.max(OWN), 0, 0.5);
         }
+        self.studio.chosen = Some(at);
         self.save_layers();
     }
 
@@ -98,7 +103,12 @@ impl Ui {
             let full = u.state.cfg.layers.iter().filter(|l| l.screen == screen as u32 + 1).count() >= MOST_LAYERS;
             for (i, (kind, _)) in Kind::ALL.into_iter().enumerate() {
                 let (icon, name) = face(kind);
-                let b = add.right(u.fit(true, name));
+                let w = u.fit(true, name);
+                if add.w < w {
+                    // A narrow window needs a second line.
+                    (add.x, add.w, add.y) = (view.x, view.w, add.y + 52.0);
+                }
+                let b = add.right(w);
                 add.right(8.0);
                 if !u.tool(id("add-layer", i), b, icon, name, "", !full) {
                     continue;
@@ -116,7 +126,7 @@ impl Ui {
             }
             u.layer_list(&mut side, screen);
             u.layer_side(&mut side);
-            col.top((tall + 58.0).max(side.y - col.y) + 26.0);
+            col.top((add.foot() - col.y).max(side.y - col.y) + 26.0);
 
             u.label(col.top(34.0), "برامج مخفية", HEAD, th.text);
             u.label(col.top(26.0), "ما تظهر بأي تسجيل: مكانها يتغطى بلون غامق، حتى وأنت تحركها أو تبدل بين البرامج.", BODY, th.muted);
@@ -140,6 +150,7 @@ impl Ui {
             self.studio.painter = Painter::new(&self.s.device, &self.s.context).ok();
         }
         let Some(mut painter) = self.studio.painter.take() else { return };
+        painter.arranging = true;
         self.g().clip(view);
         let hidden = &self.state.cfg.hidden;
         if hidden.is_empty() {
@@ -284,13 +295,18 @@ impl Ui {
         let mut l = old.clone();
         side.h = 1e5;
         let moves = l.kind == Kind::Text && l.motion != STILL;
-        let inks = matches!(l.kind, Kind::Camera | Kind::Text | Kind::Figure);
+        let own = l.kind == Kind::Figure && l.style >= OWN;
+        let slot = if own && !l.text.is_empty() { Some(model::open(&l.text)) } else { None };
+        let motions = slot.iter().flat_map(|s| s.get()).flatten().map(|m| m.motions.len()).sum::<usize>();
+        let inks = matches!(l.kind, Kind::Camera | Kind::Text) || l.kind == Kind::Figure && !own;
         let tall = match l.kind {
             Kind::Camera => 60.0 + 44.0 + 50.0,
             Kind::Text => 88.0 + 60.0 + 60.0 + if moves { 40.0 } else { 0.0 },
             Kind::Image => 52.0,
             Kind::Keys => 108.0 + if l.style == LATEST { 62.0 } else { 0.0 },
+            Kind::Figure if own => 60.0 + 46.0 + 116.0 + if motions > 1 { 52.0 } else { 0.0 },
             Kind::Figure => 60.0 + 46.0,
+            Kind::Music => 60.0 + 24.0,
         };
         let card = side.top(28.0 + 40.0 + tall + if inks { 48.0 } else { 0.0 });
         self.card(card);
@@ -315,7 +331,8 @@ impl Ui {
             Kind::Camera => (&["دائرة", "عريضة", "مربع"], "camera-shape"),
             Kind::Text => (&["بحدود", "بخلفية", "سادة"], "text-look"),
             Kind::Keys => (&["كيبورد وماوس", "كيبورد", "ماوس", "آخر زر"], "which-keys"),
-            Kind::Figure => (&["قطة", "دب", "أرنب", "روبوت"], "which-figure"),
+            Kind::Figure => (&["قطة", "دب", "أرنب", "روبوت", "ملفك"], "which-figure"),
+            Kind::Music => (&["بطاقة", "شريط", "غلاف"], "song-look"),
             Kind::Image => (&[], ""),
         };
         if l.kind == Kind::Keys {
@@ -332,8 +349,15 @@ impl Ui {
             }
         } else if !options.0.is_empty() {
             c.top(8.0);
-            if let Some(k) = self.choice(id(options.1, 0), c.top(42.0), options.0, Some(l.style as usize)) {
+            let at = (l.style as usize).min(options.0.len() - 1);
+            if let Some(k) = self.choice(id(options.1, 0), c.top(42.0), options.0, Some(at)) {
                 l.style = k as u32;
+                if l.kind == Kind::Figure && l.style == OWN {
+                    (l.motion, l.speed) = (0, 0.5);
+                    if l.text.is_empty() {
+                        self.send("model");
+                    }
+                }
             }
             c.top(10.0);
         }
@@ -372,6 +396,43 @@ impl Ui {
                 {
                     self.send("picture");
                 }
+            }
+            Kind::Figure if own => {
+                let name = std::path::Path::new(&l.text).file_stem().map(|n| n.to_string_lossy().into_owned());
+                let name = name.unwrap_or_else(|| lang::tr("اختر ملف GLB أو VRM").into());
+                if self.button(id("own-figure", 0), c.top(48.0).pad(0.0, 4.0), Some(FOLDER), &name, Look::Plain) {
+                    self.send("model");
+                }
+                let note = match slot.as_ref().map(|s| s.get()) {
+                    None => "سوّها في VRoid Studio أو Blender، أو نزّلها جاهزة.",
+                    Some(None) => "يفتح الملف...",
+                    Some(Some(Err(e))) => e,
+                    Some(Some(Ok(_))) => "تطالع الماوس وتتكلم معك إذا فيها رأس وفم.",
+                };
+                self.g().text(c.top(26.0), note, SMALL, Side::Right, th.muted);
+                if let Some(k) = self.choice(id("own-view", 0), c.top(42.0), &["كاملة", "نصها", "وجهها"], Some((l.style - OWN) as usize))
+                {
+                    l.style = OWN + k as u32;
+                }
+                c.top(6.0);
+                if let Some(v) = self.slide(&mut c, "اللفة", id("own-turn", i), l.speed, &mut sliding) {
+                    // It holds on to the front.
+                    l.speed = if (v - 0.5).abs() < 0.03 { 0.5 } else { v };
+                }
+                if motions > 1 {
+                    let list: Vec<_> = slot.iter().flat_map(|s| s.get()).flatten().flat_map(|m| &m.motions).collect();
+                    let at = (l.motion as usize).min(motions);
+                    let name = match at {
+                        0 => lang::tr("الحركة: تلقائي").to_string(),
+                        n => say!("الحركة: {}", "Motion: {}", list[n - 1].name),
+                    };
+                    if self.button(id("own-motion", 0), c.top(48.0).pad(0.0, 4.0), Some(PLAY), &name, Look::Plain) {
+                        l.motion = ((at + 1) % (motions + 1)) as u32;
+                    }
+                }
+            }
+            Kind::Music => {
+                self.g().text(c.top(24.0), "تطلع بالتسجيل وقت ما الأغنية شغالة بس.", SMALL, Side::Right, th.muted);
             }
             _ => {}
         }

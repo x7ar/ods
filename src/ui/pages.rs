@@ -1,4 +1,5 @@
 //! What the window shows, page by page.
+use crate::chime::{self, When};
 use crate::config::{Codec, Key, Replay};
 use crate::record::{audio, codec};
 use crate::ui::gfx::*;
@@ -706,7 +707,7 @@ impl Ui {
     pub fn settings(&mut self, r: Rect) {
         self.scrolled("settings", r, 860.0, |u, col| {
             let (th, cfg) = (u.th, u.state.cfg.clone());
-            let tabs = ["آخر الدقايق", "الفيديو", "الأزرار", "فوق اللعبة", "عام"];
+            let tabs = ["آخر الدقايق", "الفيديو", "الأزرار", "فوق اللعبة", "التنبيهات", "عام"];
             if let Some(i) = u.choice(id("tab", 0), col.top(46.0), &tabs, Some(u.tab)) {
                 (u.tab, u.open) = (i, 0);
             }
@@ -843,6 +844,7 @@ impl Ui {
                     );
                 }
                 3 => u.over_game(col),
+                4 => u.notices(col),
                 _ => {
                     let mut c = u.section(col, "الشكل", 3);
                     let mut row = u.row(&mut c, "اللغة", "");
@@ -869,25 +871,6 @@ impl Ui {
                         }
                     }
                     col.top(18.0);
-                    let mut c = u.section(col, "التنبيهات", if cfg.sounds { 3 } else { 1 });
-                    u.switch(&mut c, "sounds", cfg.sounds, "أصوات التنبيه", "إذا بدأ التسجيل أو وقف أو انحفظ مقطع.");
-                    if cfg.sounds {
-                        let mut row = u.row(&mut c, "صوت الحفظ", "اختر وبتسمعه.");
-                        if let Some(i) = u.choice(id("trophy", 0), row.left(220.0), &["تروفي", "هادي"], Some(!cfg.trophy as usize))
-                        {
-                            u.set("trophy", ["yes", "no"][i]);
-                        }
-                        let mut row = u.row(&mut c, "مستوى الصوت", "حرّكه وبتسمعه.");
-                        u.g().text(row.left(40.0), &cfg.sound_volume.to_string(), font(15.0).heavy(), Side::Left, th.text);
-                        if let Some((v, done)) = u.slider(id("sound_volume", 0), row.left(250.0), cfg.sound_volume as f32 / 100.0) {
-                            let v = (v * 20.0).round() as u32 * 5;
-                            u.state.cfg.sound_volume = v;
-                            if done {
-                                u.set("sound_volume", v);
-                            }
-                        }
-                    }
-                    col.top(18.0);
                     let mut c = u.section(col, "التشغيل", 1);
                     u.switch(&mut c, "autostart", cfg.autostart, "افتح مع ويندوز", "يشتغل بهدوء جنب الساعة بدون هذي النافذة.");
                     col.top(18.0);
@@ -903,10 +886,114 @@ impl Ui {
         });
     }
 
-    /// The strip in the corner of the screen, and the notes there.
+    /// What is shown and heard when a clip is saved, and the user's own sounds.
+    fn notices(&mut self, col: &mut Rect) {
+        let (th, cfg) = (self.th, self.state.cfg.clone());
+        let mut c = self.section(col, "الإشعار", 2);
+        self.switch(&mut c, "notes", cfg.notes, "تنبيه إذا انحفظ مقطع", "يطلع ثواني، وما يظهر في الفيديو.");
+        let mut row = self.row(&mut c, "شكله وصوته", "يطلع لك الحين بدون ما ينحفظ شي.");
+        if self.button(id("try", 0), row.left(120.0), Some(PLAY), "جرّبه", Look::Accent) {
+            self.send("try");
+        }
+        col.top(18.0);
+        let mut c = self.section(col, "الصوت", if cfg.sounds { 2 } else { 1 });
+        self.switch(&mut c, "sounds", cfg.sounds, "أصوات التنبيه", "إذا بدأ التسجيل أو وقف أو انحفظ مقطع.");
+        if !cfg.sounds {
+            return;
+        }
+        let mut row = self.row(&mut c, "مستوى الصوت", "حرّكه وبتسمعه.");
+        self.g().text(row.left(40.0), &cfg.sound_volume.to_string(), font(15.0).heavy(), Side::Left, th.text);
+        if let Some((v, done)) = self.slider(id("sound_volume", 0), row.left(250.0), cfg.sound_volume as f32 / 100.0) {
+            let v = (v * 20.0).round() as u32 * 5;
+            self.state.cfg.sound_volume = v;
+            if done {
+                self.set("sound_volume", v);
+            }
+        }
+        col.top(18.0);
+
+        let own = self.state.sounds.clone();
+        let card = col.top(148.0 + (own.len() + 2) as f32 * 52.0);
+        self.card(card);
+        let mut c = card.pad(22.0, 12.0);
+        self.label(c.top(34.0), "الأصوات", HEAD, th.text);
+        self.label(c.top(28.0), "اضغط متى تبي كل صوت يشتغل. أصواتك تقدر تغير أساميها وتحذفها.", SMALL, th.muted);
+        c.top(6.0);
+        for (i, name) in [chime::TROPHY, chime::SOFT].into_iter().chain(own.iter().map(String::as_str)).enumerate() {
+            self.sound(c.top(52.0), i, name);
+        }
+        c.top(10.0);
+        let w = self.fit(true, "ارفع صوت من جهازك");
+        if self.button(id("add-sound", 0), c.top(40.0).right(w), Some(PLUS), "ارفع صوت من جهازك", Look::Plain) {
+            self.send("sound");
+        }
+    }
+
+    /// One sound: hear it, choose when it plays, and change it if it is the user's.
+    fn sound(&mut self, row: Rect, i: usize, name: &str) {
+        let (th, cfg, mine) = (self.th, self.state.cfg.clone(), i >= 2);
+        self.g().line(row.x, row.y, row.end(), row.y, 1.0, th.line);
+        let mut row = row.pad(0.0, 8.0);
+        let uses = [
+            ("sound_stop", "النهاية", &cfg.sound_stop, When::Stop),
+            ("sound_start", "البداية", &cfg.sound_start, When::Start),
+            ("sound_saved", "انحفظ مقطع", &cfg.sound_saved, When::Saved),
+        ];
+        for (k, (key, title, now, _)) in uses.iter().enumerate() {
+            let r = row.left([84.0, 84.0, 112.0][k]);
+            row.left(6.0);
+            let on = *now == name;
+            let h = self.hit(id("use", i * 4 + k), r);
+            let t = self.ease(id("use", i * 4 + k), on as u8 as f32);
+            self.g().fill(r, 9.0, blend(if h.hover { th.line } else { th.raised }, th.accent, t));
+            self.g().text(r, title, font(13.5).bold(), Side::Center, blend(th.muted, th.ink, t));
+            if h.clicked && !on {
+                self.set(key, name);
+            }
+        }
+        if self.button(id("hear", i), row.right(36.0), Some(PLAY), "", Look::Plain) {
+            // The soft sound differs; the one it is used for is what the user wants to hear.
+            let when = uses.iter().rev().find(|u| u.2 == name).map_or(When::Saved, |u| u.3);
+            chime::play(when, name, cfg.sound_volume);
+        }
+        row.right(12.0);
+        // Renaming and deleting keep the settings that mention the sound right.
+        let moved = |u: &Ui, to: &str| uses.iter().filter(|s| *s.2 == name).for_each(|s| u.set(s.0, to));
+        if let Some((_, draft)) = self.sound_name.clone().filter(|s| mine && s.0 == name) {
+            self.g().fill(row, 9.0, th.field);
+            self.g().frame(row, 9.0, 1.5, th.accent);
+            let (text, done) = self.typing(id("sound-name", i), row.pad(8.0, 7.0), name, 14.0, false);
+            let draft = text.unwrap_or(draft);
+            if !done {
+                self.sound_name = Some((name.into(), draft));
+                return;
+            }
+            self.sound_name = None;
+            match chime::rename(name, &draft) {
+                Ok(new) if new != name => moved(self, &new),
+                Ok(_) => {}
+                Err(e) => self.toast(say!("ما تغير الاسم: {e}", "The name was not changed: {e}")),
+            }
+            return self.send("refresh");
+        }
+        if mine && self.button(id("drop-sound", i), row.left(34.0), Some(TRASH), "", Look::Quiet) && recycle(&chime::file(name)) {
+            uses.iter().filter(|s| *s.2 == name).for_each(|s| self.set(s.0, chime::SOFT));
+            self.send("refresh");
+        }
+        if mine && self.button(id("name-sound", i), row.left(34.0), Some(EDIT), "", Look::Quiet) {
+            (self.sound_name, self.type_now) = (Some((name.into(), name.into())), true);
+        }
+        let own = [(chime::TROPHY, "تروفي"), (chime::SOFT, "هادي")].iter().find(|o| o.0 == name);
+        match own {
+            Some(o) => self.label(row, o.1, BODY, th.text),
+            None => self.plain(|u| u.label(row, name, BODY, th.text)),
+        }
+    }
+
+    /// The strip in the corner of the screen.
     fn over_game(&mut self, col: &mut Rect) {
         let (th, cfg) = (self.th, self.state.cfg.clone());
-        let mut c = self.section(col, "حالة التسجيل فوق اللعبة", if cfg.overlay { 3 } else { 2 });
+        let mut c = self.section(col, "حالة التسجيل فوق اللعبة", if cfg.overlay { 2 } else { 1 });
         self.switch(&mut c, "overlay", cfg.overlay, "خط رفيع بطرف الشاشة", "المايك، ونقطة لكل شاشة: حمراء إذا تسجل. ما يظهر في الفيديو.");
         if cfg.overlay {
             let mut row = self.row(&mut c, "مكانه", "على الشاشة الأساسية.");
@@ -915,7 +1002,6 @@ impl Ui {
                 self.set("corner", i);
             }
         }
-        self.switch(&mut c, "notes", cfg.notes, "تنبيه إذا انحفظ مقطع", "يطلع ثواني، وما يظهر في الفيديو.");
         if !cfg.overlay {
             return;
         }

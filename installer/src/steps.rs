@@ -30,7 +30,7 @@ const SETTINGS: &str = "recorder.ini";
 const KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Recorder");
 /// Everything the program and this installer put in the program's folder.
 const FILES: [&str; 7] = [PROGRAM, "ffmpeg.exe", "ffmpeg-LICENSE.txt", "ffmpeg-README.txt", SETTINGS, "recorder.ini.new", "recorder.log"];
-const FOLDERS: [&str; 2] = ["edits", "edit-cache"];
+const FOLDERS: [&str; 3] = ["edits", "edit-cache", "sounds"];
 /// Windows 11: the window's icons and the capture without a coloured border came with it.
 const OLDEST: u32 = 22000;
 

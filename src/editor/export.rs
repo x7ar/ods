@@ -71,7 +71,7 @@ fn run(program: &str, args: &[String], dir: &Path, mut line: impl FnMut(&str) ->
     if status.success() { Ok(()) } else { Err(text.lines().last().unwrap_or("ffmpeg").to_string()) }
 }
 
-fn ffmpeg(args: Vec<String>, dir: &Path, line: impl FnMut(&str) -> bool) -> Res<()> {
+pub fn ffmpeg(args: Vec<String>, dir: &Path, line: impl FnMut(&str) -> bool) -> Res<()> {
     let start = ["-hide_banner", "-v", "error", "-y"].map(String::from);
     run("ffmpeg", &[start.as_slice(), &args].concat(), dir, line)
 }

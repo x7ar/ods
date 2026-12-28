@@ -23,9 +23,11 @@ fn main() {
     assert!(done.success(), "rc.exe failed");
     println!("cargo:rustc-link-arg-bins={}", out.display());
     if !installer {
-        let source = package.join("src/studio/figure.hlsl");
-        println!("cargo:rerun-if-changed={}", source.display());
-        for (entry, target) in [("vertex", "vs_5_0"), ("pixel", "ps_5_0")] {
+        let shaders = [("figure", "vertex"), ("figure", "pixel"), ("model", "model_vertex"), ("model", "model_pixel")];
+        for (file, entry) in shaders {
+            let source = package.join(format!("src/studio/{file}.hlsl"));
+            println!("cargo:rerun-if-changed={}", source.display());
+            let target = if entry.ends_with("vertex") { "vs_5_0" } else { "ps_5_0" };
             let mut fxc = Command::new(tool("fxc.exe"));
             fxc.args(["/nologo", "/O3", "/T", target, "/E", entry, "/Fo"]).arg(out.with_file_name(entry)).arg(&source);
             assert!(fxc.status().expect("fxc.exe did not start").success(), "fxc.exe failed");

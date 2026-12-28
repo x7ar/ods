@@ -1,4 +1,5 @@
 //! Settings: `key = value` lines in recorder.ini next to the program. The window edits the same file.
+use crate::chime;
 use crate::studio::{self, Layer};
 use std::path::{Path, PathBuf};
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -265,8 +266,10 @@ pub struct Config {
     pub sounds: bool,
     /// 0 to 100.
     pub sound_volume: u32,
-    /// The sound for a saved clip: small bells instead of the soft one.
-    pub trophy: bool,
+    /// Which sound says that a clip was saved, or that a recording began or ended; see `chime::play`.
+    pub sound_saved: String,
+    pub sound_start: String,
+    pub sound_stop: String,
     /// Look for new versions once a day.
     pub updates: bool,
     /// The version the user does not want to hear about again.
@@ -324,7 +327,9 @@ impl Default for Config {
             games: vec![],
             sounds: true,
             sound_volume: 50,
-            trophy: true,
+            sound_saved: chime::TROPHY.into(),
+            sound_start: chime::SOFT.into(),
+            sound_stop: chime::SOFT.into(),
             updates: true,
             skip_version: String::new(),
             notes: true,
@@ -391,7 +396,9 @@ impl Config {
             ("أصوات وإشعارات، ومستوى الصوت من 0 إلى 100", "sounds", yes(self.sounds).into()),
             ("", "sound_volume", self.sound_volume.to_string()),
             ("", "notes", yes(self.notes).into()),
-            ("صوت الحفظ: yes تروفي، وno هادي", "trophy", yes(self.trophy).into()),
+            ("صوت الحفظ وبداية التسجيل ونهايته: trophy أو soft أو اسم صوت من مجلد sounds", "sound_saved", self.sound_saved.clone()),
+            ("", "sound_start", self.sound_start.clone()),
+            ("", "sound_stop", self.sound_stop.clone()),
             ("يدوّر على نسخة جديدة مرة باليوم، والنسخة اللي ما تبي تحدّث لها", "updates", yes(self.updates).into()),
             ("", "skip_version", self.skip_version.clone()),
             (
@@ -491,7 +498,11 @@ impl Config {
             "sounds" => self.sounds = yes()?,
             "sound_volume" => self.sound_volume = number(v, 0, 100)?,
             "notes" => self.notes = yes()?,
-            "trophy" => self.trophy = yes()?,
+            "sound_saved" => self.sound_saved = v.into(),
+            "sound_start" => self.sound_start = v.into(),
+            "sound_stop" => self.sound_stop = v.into(),
+            // Files from 1.4.0, which had only these two.
+            "trophy" => self.sound_saved = if yes()? { chime::TROPHY } else { chime::SOFT }.into(),
             "updates" => self.updates = yes()?,
             "skip_version" => self.skip_version = v.into(),
             "overlay" => self.overlay = yes()?,
@@ -518,6 +529,7 @@ mod tests {
         assert_eq!((c.route.group("a.exe"), c.route.group("B.exe"), c.route.group("c.exe")), (Some(1), Some(1), Some(0)));
         assert_eq!((c.screen_fps(0), c.screen_fps(3), c.hotkeys, c.quality), (30, 30, vec![Key::f(5)], d.quality));
         assert_eq!([0, 1, 2].map(|i| d.screen_fps(i)), [60, 30, 30]);
+        assert_eq!(Config::parse("trophy = no").unwrap().sound_saved, chime::SOFT);
         for bad in [
             "groups =",
             "groups = a",
@@ -562,7 +574,8 @@ mod tests {
             "mic_mode = left",
             "codec = hevc",
             "sound_volume = 0",
-            "trophy = no",
+            "sound_saved = صوت 2",
+            "sound_stop = trophy",
             "updates = no",
             "skip_version = 1.5.0",
         ] {

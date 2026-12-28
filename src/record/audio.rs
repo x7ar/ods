@@ -21,6 +21,8 @@ use windows::Win32::System::Performance::*;
 pub const RATE: i64 = 48000;
 /// How long a track may lag before it is filled with silence.
 const LATENCY: i64 = RATE / 10;
+/// How many frames the encoder gets at once. AAC works in blocks of 1024.
+const BATCH: i64 = 4096;
 /// Clock differences smaller than this are ignored, so audio stays continuous.
 const TOLERANCE: i64 = RATE * 30 / 1000;
 /// How often to look for programs and microphones that came or went, in 100 ns. Windows announces
@@ -326,7 +328,7 @@ pub fn run(cfg: &Config, stop: Arc<AtomicBool>, ready: mpsc::Sender<usize>, t0: 
     while !last {
         last = stop.load(Relaxed);
         // The last pass waits out the latency so sound reaches the final video frame.
-        std::thread::sleep(Duration::from_millis(if last { 110 } else { 10 }));
+        std::thread::sleep(Duration::from_millis(if last { 110 } else { 20 }));
         let changes = CHANGES.load(Relaxed);
         if !last && (ring.swap(false, Relaxed) || changes != seen || now() - checked > FOLLOW) {
             seen = changes;
@@ -345,9 +347,10 @@ pub fn run(cfg: &Config, stop: Arc<AtomicBool>, ready: mpsc::Sender<usize>, t0: 
                 s.resync = true;
             }
         }
-        // AAC works in 1024-frame blocks; smaller writes only add overhead.
+        // Every write wakes the encoder of each track, so fewer and larger ones cost much less. The last
+        // pass takes what is left.
         let frames = due - sent;
-        if frames < 1024 {
+        if frames <= 0 || frames < BATCH && !last {
             continue;
         }
         let n = frames as usize * 2;

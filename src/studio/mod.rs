@@ -3,6 +3,8 @@
 pub mod camera;
 pub mod figure;
 pub mod hide;
+pub mod model;
+pub mod music;
 pub mod paint;
 
 use crate::config::Config;
@@ -16,11 +18,18 @@ pub enum Kind {
     Image,
     Keys,
     Figure,
+    Music,
 }
 
 impl Kind {
-    pub const ALL: [(Kind, &str); 5] =
-        [(Kind::Camera, "camera"), (Kind::Text, "text"), (Kind::Image, "image"), (Kind::Keys, "keys"), (Kind::Figure, "figure")];
+    pub const ALL: [(Kind, &str); 6] = [
+        (Kind::Camera, "camera"),
+        (Kind::Text, "text"),
+        (Kind::Image, "image"),
+        (Kind::Keys, "keys"),
+        (Kind::Figure, "figure"),
+        (Kind::Music, "music"),
+    ];
 }
 
 /// How a text moves.
@@ -31,6 +40,9 @@ pub const PULSE: u32 = 3;
 pub const TYPED: u32 = 4;
 
 pub const INKS: [u32; 8] = [0xffffff, 0xffd84d, 0xff6b6b, 0x5cc8a0, 0x6db3ff, 0xff9f5a, 0xf59ac4, 0x23262e];
+
+/// From this style on, a figure comes from a file: all of it, then its upper half, then its face.
+pub const OWN: u32 = 4;
 
 /// Place and size are fractions of the screen; the place is that of its middle.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,16 +55,17 @@ pub struct Layer {
     pub y: f32,
     /// Width, or for a text the height of its letters.
     pub size: f32,
-    /// The camera's shape, the look of a text, which keys, or which figure.
+    /// The camera's shape, the look of a text or a song, which keys, or which figure; see `OWN`.
     pub style: u32,
+    /// How a text moves, or which motion of a figure's file, counted from 1.
     pub motion: u32,
     /// Index into `INKS`.
     pub ink: u32,
-    /// How fast a text moves, from 0 to 1.
+    /// How fast a text moves, from 0 to 1, or how far a figure from a file is turned; 0.5 is not at all.
     pub speed: f32,
     /// The camera's picture is mirrored.
     pub mirror: bool,
-    /// The text, the picture's file or the camera's name (empty for the first one).
+    /// The text, the file of the picture or the figure, or the camera's name (empty for the first one).
     pub text: String,
 }
 
@@ -64,6 +77,7 @@ impl Layer {
             Kind::Image => (0.12, 0.16, 0.16),
             Kind::Keys => (0.14, 0.83, 0.24),
             Kind::Figure => (0.9, 0.8, 0.2),
+            Kind::Music => (0.15, 0.9, 0.24),
         };
         let ink = if kind == Kind::Figure { 5 } else { 0 };
         Layer { screen, kind, on: true, x, y, size, style: 0, motion: STILL, ink, speed: 0.35, mirror: true, text: text.into() }

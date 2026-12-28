@@ -11,6 +11,7 @@ mod studio;
 mod ui;
 mod update;
 
+use chime::When;
 use config::{Config, Key, Replay};
 use editor::{export, page};
 use lang::tr;
@@ -167,7 +168,7 @@ impl App {
             if !keeps {
                 c.stop();
             }
-            self.chime(&chime::STOP);
+            self.chime(When::Stop);
         } else {
             self.record(hwnd, index);
         }
@@ -185,7 +186,7 @@ impl App {
         if let Some(c) = &mut self.captures[index] {
             c.record(path);
         }
-        self.chime(&chime::START);
+        self.chime(When::Start);
     }
 
     /// Keeps the last minutes of one screen, or of every screen that has them.
@@ -231,7 +232,7 @@ impl App {
                 self.saving = self.saving.saturating_sub(1);
                 self.saved.extend(path.file_name().and_then(|n| ui::describe(&n.to_string_lossy()).1));
                 if self.saving == 0 {
-                    self.chime(self.saved_sound());
+                    self.chime(When::Saved);
                     // Right after the start there is less than the whole length.
                     let had = mp4::info(&path).map_or(self.cfg.replay_seconds as f64, |i| i.seconds);
                     let had = pages::last(if had < 60.0 { had.round() } else { (had / 30.0).round() * 30.0 } as u32);
@@ -242,7 +243,7 @@ impl App {
                     let which = which.join(if lang::english() { " and " } else { " و" });
                     let text = say!("الشاشة {which}: انحفظ {had}", "Screen {which}: saved the {had}");
                     if self.cfg.notes {
-                        note::show(say!("الشاشة {which} · {had}", "Screen {which} · {had}"), ui::ACCENTS[self.cfg.accent as usize]);
+                        note::show(say!("الشاشة {which} · {had}", "Screen {which} · {had}"));
                     }
                     ui::toast(&text);
                 }
@@ -319,9 +320,13 @@ impl App {
         if self.listening && keys(&old) != keys(&self.cfg) {
             self.register_hotkeys(hwnd, true);
         }
-        if (old.sound_volume, old.trophy) != (self.cfg.sound_volume, self.cfg.trophy) {
-            // So that the user hears what they chose.
-            self.chime(self.saved_sound());
+        // So that the user hears what they chose.
+        if (old.sound_volume, &old.sound_saved) != (self.cfg.sound_volume, &self.cfg.sound_saved) {
+            self.chime(When::Saved);
+        } else if old.sound_start != self.cfg.sound_start {
+            self.chime(When::Start);
+        } else if old.sound_stop != self.cfg.sound_stop {
+            self.chime(When::Stop);
         }
         if old.games != self.cfg.games {
             self.game = running_game(&audio::processes(), &self.cfg.games);
@@ -362,6 +367,11 @@ impl App {
             }
             "save" => self.save(hwnd, rest.parse().ok()),
             "keys" => self.register_hotkeys(hwnd, rest == "on"),
+            // Shows and plays what comes when a clip is saved, without saving one.
+            "try" => {
+                self.chime(When::Saved);
+                note::show(say!("الشاشة 1 · {}", "Screen 1 · {}", pages::last(self.cfg.replay_seconds)));
+            }
             _ => {} // "refresh": the push below is the answer.
         }
         ui::push(self);
@@ -399,14 +409,16 @@ impl App {
         }
     }
 
-    fn chime(&self, sound: &'static chime::Sound) {
+    fn chime(&self, when: When) {
+        let name = match when {
+            When::Saved => &self.cfg.sound_saved,
+            When::Start => &self.cfg.sound_start,
+            When::Stop => &self.cfg.sound_stop,
+            When::Error => chime::SOFT,
+        };
         if self.cfg.sounds {
-            chime::play(sound, self.cfg.sound_volume);
+            chime::play(when, name, self.cfg.sound_volume);
         }
-    }
-
-    fn saved_sound(&self) -> &'static chime::Sound {
-        if self.cfg.trophy { &chime::TROPHY } else { &chime::SAVED }
     }
 
     /// Asks GitHub for a newer version.
@@ -471,7 +483,7 @@ impl App {
     fn notify(&self, hwnd: HWND, text: &str) {
         let text = tr(text);
         log(text);
-        self.chime(&chime::ERROR);
+        self.chime(When::Error);
         ui::toast(text);
         self.tray(hwnd, NIM_MODIFY, Some(text));
     }
@@ -637,10 +649,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             let Some(folder) = ui::pick_folder() else { return LRESULT(0) };
             command = format!("set folder = {}", folder.display());
         }
-        if command == "picture" {
-            // What it is for only the window knows.
-            if let Some(file) = ui::pick_picture() {
-                ui::later(move |u| u.pictured(file));
+        // What these are for only the window knows.
+        let kinds = [("picture", ui::PICTURES), ("sound", ui::SOUNDS), ("model", ui::MODELS)];
+        if let Some((what, kinds)) = kinds.into_iter().find(|k| k.0 == command) {
+            if let Some(file) = ui::pick_file(kinds) {
+                ui::later(move |u| u.picked(what, file));
             }
             return LRESULT(0);
         }

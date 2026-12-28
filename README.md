@@ -7,7 +7,7 @@ So I built it in Rust, and all of it is about performance. Most updates will be 
 - Always keeps the last minutes of every screen; F10 / F9 saves them.
 - Records every screen to its own file: H.264, HEVC or AV1, encoded by the graphics card.
 - Every group of programs, and the microphone, on its own audio track.
-- A simple studio per screen (camera, text, pictures, keys and mouse, 3D characters), and programs you can hide from recordings.
+- A simple studio per screen (camera, text, pictures, keys and mouse, 3D characters of your own from GLB or VRM files, the song Spotify plays), and programs you can hide from recordings.
 - An editor with the usual shortcuts.
 - Arabic and English. No web technology inside.
 
@@ -42,7 +42,10 @@ So I built it in Rust, and all of it is about performance. Most updates will be 
 
 ## الاستديو
 
-لكل شاشة أشياء تطلع فوقها بالتسجيل بس: كاميرا، نص (ثابت أو متحرك)، صورة، كيبورد وماوس يبينون وش تضغط، وشخصية 3D. تسحبها لمكانها وتغير حجمها.
+لكل شاشة أشياء تطلع فوقها بالتسجيل بس: كاميرا، نص (ثابت أو متحرك)، صورة، كيبورد وماوس يبينون وش تضغط، وشخصية 3D، وأغنية Spotify. تسحبها لمكانها وتغير حجمها.
+
+- **شخصيتك من ملف**: اختر «ملفك» وافتح ملف GLB أو VRM، مثل اللي يطلع من VRoid Studio أو Blender أو كيت جاهز. إذا فيها رأس تطالع الماوس، وإذا فيها فم تتكلم مع المايك، وإذا فيها حركات تختار منها. الملفات المضغوطة بـDraco ما تنفتح، صدّرها بدون ضغط.
+- **أغنية Spotify**: الغلاف والاسم والوقت، بثلاث أشكال (بطاقة، شريط، غلاف). ما تحتاج تسجيل دخول، وما تطلع بالتسجيل إلا والأغنية شغالة.
 
 ومن نفس الصفحة تخفي أي برنامج من كل التسجيلات: مكانه يتغطى بلون غامق. البرنامج نفسه ما ينلمس، فحماية الألعاب ما تتأثر.
 
@@ -52,7 +55,7 @@ So I built it in Rust, and all of it is about performance. Most updates will be 
 
 ## التنبيه
 
-إذا انحفظ مقطع يطلع إشعار بكاس فوق يمين الشاشة ومعه صوت. الصوت «تروفي» أو «هادي»، من الإعدادات > عام. الصوتين مولّدين بالكود في `src/chime.rs`.
+إذا انحفظ مقطع يطلع إشعار بكاس فوق يمين الشاشة ومعه صوت. كله من الإعدادات > التنبيهات: تجرّبه، وتختار صوت لكل شي (انحفظ مقطع، البداية، النهاية)، وترفع أصواتك وتغير أساميها أو تحذفها. أصواتك تنحفظ في مجلد `sounds` جنب البرنامج، أول 10 ثواني من كل ملف. الصوتين «تروفي» و«هادي» مولّدين بالكود في `src/chime.rs`.
 
 ## الترميز
 
@@ -94,7 +97,7 @@ src/             البرنامج
   autostart.rs     الفتح مع ويندوز
   update.rs        التحديث من GitHub
   record/          التصوير والصوت والحفظ
-  studio/          الكاميرا والنصوص والشخصيات وإخفاء البرامج
+  studio/          الكاميرا والنصوص والشخصيات والأغنية وإخفاء البرامج
   ui/              النافذة وصفحاتها والرسم
   editor/          المحرر والتصدير
 installer/       برنامج التثبيت والإزالة
@@ -117,7 +120,7 @@ examples/        أدوات لقياس الأداء والتزامن
 
 <div dir="rtl">
 
-رقم النسخة في `Cargo.toml` تحت `[workspace.package]`. لنشر نسخة: ابنِها، وسوّ Release في GitHub برقمها (مثل `v1.4.0`) وارفع معه `dist\RecorderSetup.exe` بنفس الاسم. البرنامج عند الناس يلقاها لحاله.
+رقم النسخة في `Cargo.toml` تحت `[workspace.package]`. لنشر نسخة: ابنِها، وسوّ Release في GitHub برقمها (مثل `v1.5.0`) وارفع معه `dist\RecorderSetup.exe` بنفس الاسم. البرنامج عند الناس يلقاها لحاله.
 
 التثبيت من سطر الأوامر: `RecorderSetup.exe --silent --dir D:\Recorder --clips E:\REC`، ومعه `--no-desktop` إذا ما تبي أيقونة على سطح المكتب، و`--no-autostart` إذا ما تبيه يشتغل مع الجهاز.
 
