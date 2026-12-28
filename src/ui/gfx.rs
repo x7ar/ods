@@ -210,14 +210,23 @@ impl Canvas {
 
     /// Like `clip`, with round corners. Ends with `unround`.
     pub fn round_clip(&self, r: Rect, radius: f32) {
+        let shape = unsafe { self.rt.GetFactory().and_then(|f| f.CreateRoundedRectangleGeometry(&r.round(radius))) };
+        self.layer(r, shape.ok(), 1.0);
+    }
+
+    /// Everything until `unround` is this solid.
+    pub fn veil(&self, opacity: f32) {
+        self.layer(Rect::new(-1e6, -1e6, 2e6, 2e6), None, opacity);
+    }
+
+    fn layer(&self, r: Rect, shape: Option<ID2D1RoundedRectangleGeometry>, opacity: f32) {
         unsafe {
-            let shape = self.rt.GetFactory().and_then(|f| f.CreateRoundedRectangleGeometry(&r.round(radius)));
             let how = D2D1_LAYER_PARAMETERS {
                 contentBounds: r.d2d(),
-                geometricMask: std::mem::ManuallyDrop::new(shape.ok().and_then(|s| s.cast().ok())),
+                geometricMask: std::mem::ManuallyDrop::new(shape.and_then(|s| s.cast().ok())),
                 maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 maskTransform: Matrix3x2::identity(),
-                opacity: 1.0,
+                opacity,
                 ..Default::default()
             };
             self.rt.PushLayer(&how, None);

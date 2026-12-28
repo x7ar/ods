@@ -7,7 +7,9 @@ use windows::Win32::Foundation::{HWND, SIZE};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, PROPBAG2};
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Variant::{VARIANT, VT_R4};
 use windows::Win32::UI::Shell::*;
 use windows::core::*;
 
@@ -133,6 +135,46 @@ pub fn decode(file: &[u8], most: u32, format: &GUID) -> Result<Pixels> {
         let mut pixels = vec![0u8; (w * h * 4) as usize];
         to.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
         Ok((w, h, pixels))
+    }
+}
+
+/// A picture without transparency as a JPEG file, at most `most` along its longer side.
+pub fn jpeg((w, h, pixels): &Pixels, most: u32) -> Result<Vec<u8>> {
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let from = wic.CreateBitmapFromMemory(*w, *h, &GUID_WICPixelFormat32bppBGR, w * 4, pixels)?;
+        let less = (most as f32 / (*w).max(*h).max(1) as f32).min(1.0);
+        let small = wic.CreateBitmapScaler()?;
+        let (w, h) = (((*w as f32 * less) as u32).max(1), ((*h as f32 * less) as u32).max(1));
+        small.Initialize(&from, w, h, WICBitmapInterpolationModeLinear)?;
+        let out = CreateStreamOnHGlobal(Default::default(), true)?;
+        let file = wic.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null())?;
+        file.Initialize(&out, WICBitmapEncoderNoCache)?;
+        let mut frame = None;
+        let mut options = None;
+        file.CreateNewFrame(&mut frame, &mut options)?;
+        let frame = frame.ok_or(Error::from(windows::Win32::Foundation::E_FAIL))?;
+        if let Some(o) = &options {
+            let quality = PROPBAG2 { pstrName: PWSTR(w!("ImageQuality").as_ptr() as _), ..Default::default() };
+            let mut value = VARIANT::default();
+            let inner = &mut *value.Anonymous.Anonymous;
+            (inner.vt, inner.Anonymous.fltVal) = (VT_R4, 0.75);
+            o.Write(1, &quality, &value)?;
+        }
+        frame.Initialize(options.as_ref())?;
+        frame.SetSize(w, h)?;
+        let mut format = GUID_WICPixelFormat24bppBGR;
+        frame.SetPixelFormat(&mut format)?;
+        frame.WriteSource(&small, std::ptr::null())?;
+        frame.Commit()?;
+        file.Commit()?;
+        let mut size = 0;
+        out.Seek(0, STREAM_SEEK_END, Some(&mut size))?;
+        out.Seek(0, STREAM_SEEK_SET, None)?;
+        let (mut bytes, mut read) = (vec![0u8; size as usize], 0);
+        out.Read(bytes.as_mut_ptr() as _, size as u32, Some(&mut read)).ok()?;
+        bytes.truncate(read as usize);
+        Ok(bytes)
     }
 }
 

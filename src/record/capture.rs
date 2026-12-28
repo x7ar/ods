@@ -48,12 +48,15 @@ impl Capture {
             stop: Arc::clone(&stop),
             key: Arc::clone(&key),
             out: out.clone(),
+            tape: Default::default(),
         };
         let thread = std::thread::spawn({
             let kept = kept.clone();
             move || {
                 let (name, folder, memory) = (format!("{}-{}", index + 1, now()), job.cfg.folder.clone(), job.cfg.replay_ram);
-                let store = std::thread::spawn(move || store::run(name, folder, memory, codec != Codec::H264, input, kept, event));
+                let store = std::thread::spawn(move || {
+                    store::run((name, index as u32 + 1), folder, memory, codec != Codec::H264, input, kept, event)
+                });
                 let result = video::run(&job).map_err(|e| e.message());
                 let _ = job.out.send(Cmd::End);
                 let _ = store.join();

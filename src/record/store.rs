@@ -37,13 +37,13 @@ pub enum Event {
     Trouble(String),
 }
 
-enum Data {
+pub enum Data {
     Memory(Vec<u8>),
     Disk(PathBuf),
 }
 
 impl Data {
-    fn read(&self) -> std::io::Result<std::borrow::Cow<'_, [u8]>> {
+    pub fn read(&self) -> std::io::Result<std::borrow::Cow<'_, [u8]>> {
         Ok(match self {
             Data::Memory(d) => d.as_slice().into(),
             Data::Disk(p) => std::fs::read(p)?.into(),
@@ -105,12 +105,21 @@ struct Recording {
     path: PathBuf,
     since: i64,
     until: i64,
+    /// Where its first and its last picture are in the stream.
+    shows: Option<(i64, i64)>,
     file: Option<Mp4File>,
+}
+
+/// Beside the clip goes what its layers reacted to, if they are kept apart.
+fn tape(path: &Path, screen: u32, from: i64, to: i64) {
+    if let Err(e) = crate::studio::tape::save(path, screen, from, to) {
+        crate::log(&format!("layers of {}: {e}", path.display()));
+    }
 }
 
 /// `memory` keeps replays out of the disk, and `apart` means that pictures come as `Cmd::Picture`.
 pub fn run(
-    name: String,
+    (name, screen): (String, u32),
     folder: PathBuf,
     memory: bool,
     apart: bool,
@@ -135,7 +144,7 @@ pub fn run(
             // The frame that starts the recording can have been on the screen for a moment already.
             Cmd::Record(path, t) => {
                 let since = origin.map_or(i64::MIN, |o| t - o - SECOND * 6 / 10);
-                recording = Some(Recording { path, since, until: i64::MAX, file: None });
+                recording = Some(Recording { path, since, until: i64::MAX, shows: None, file: None });
                 vec![]
             }
             Cmd::StopRecord(t) => {
@@ -167,11 +176,22 @@ pub fn run(
                     if r.file.is_none() && f.key && f.start >= r.since {
                         r.file = Some(Mp4File::create(&r.path, header.clone(), track_names())?);
                     }
+                    if r.file.is_some() {
+                        r.shows = Some((r.shows.map_or(f.start, |s| s.0), f.end));
+                    }
                     r.file.as_mut().map_or(Ok(()), |file| file.add(&f, &data))
                 };
                 let done = add(r);
                 if done.is_err() || f.end >= r.until {
-                    let file = recording.take().and_then(|r| r.file);
+                    let r = recording.take();
+                    if let Some((path, (a, b), o)) = r.as_ref().and_then(|r| Some((r.path.clone(), r.shows?, origin?))) {
+                        threads.push(std::thread::spawn(move || {
+                            // For the pictures of a camera.
+                            let _ = wasapi::initialize_mta().ok();
+                            tape(&path, screen, o + a, o + b);
+                        }));
+                    }
+                    let file = r.and_then(|r| r.file);
                     if let Err(e) = done.and(file.map_or(Ok(()), Mp4File::finish)) {
                         event(Event::Trouble(say!("توقف التسجيل: {e}", "The recording stopped: {e}")));
                     }
@@ -208,7 +228,7 @@ pub fn run(
         for (path, seconds, _) in saves.extract_if(.., |s| ended || keep == 0 || s.2 <= end) {
             let from = end - seconds as i64 * SECOND;
             let list: Vec<Piece> = ring.iter().skip(first(&ring, from)).cloned().collect();
-            let (header, names, event) = (header.clone(), track_names(), event.clone());
+            let (header, names, event, origin) = (header.clone(), track_names(), event.clone(), origin.unwrap_or(0));
             // Copying gigabytes must not hold up the recording.
             threads.push(std::thread::spawn(move || {
                 let done = if list.is_empty() {
@@ -216,10 +236,17 @@ pub fn run(
                 } else {
                     write(&path, header, names, &list).map_err(|e| e.to_string())
                 };
+                if let (Ok(()), Some(a), Some(b)) = (&done, list.first(), list.last()) {
+                    let _ = wasapi::initialize_mta().ok();
+                    tape(&path, screen, origin + a.0.start, origin + b.0.end);
+                }
                 event(Event::Saved(done.map(|_| path)));
             }));
         }
         threads.retain(|t| !t.is_finished());
+    }
+    if let Some((r, (a, b), o)) = recording.as_ref().and_then(|r| Some((r, r.shows?, origin?))) {
+        tape(&r.path, screen, o + a, o + b);
     }
     if let Some(Err(e)) = recording.and_then(|r| r.file).map(Mp4File::finish) {
         event(Event::Trouble(say!("توقف التسجيل: {e}", "The recording stopped: {e}")));

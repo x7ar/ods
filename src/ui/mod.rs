@@ -11,6 +11,7 @@ pub mod pages;
 pub mod pictures;
 pub mod sounds;
 pub mod studio;
+pub mod watch;
 
 use crate::config::{Config, Key};
 use crate::editor::page::Editor;
@@ -72,7 +73,7 @@ const TRACKS: [u32; crate::config::MOST_GROUPS] = [0x5ed39a, 0x5ea8ff, 0xff7eb3,
 const VOICE: u32 = 0xf2d45c;
 
 impl Theme {
-    fn new(cfg: &Config) -> Theme {
+    pub fn new(cfg: &Config) -> Theme {
         let veil = |c: u32, a: f32| fade(rgb(c), a);
         let common = Theme {
             bg: rgb(0x0f1014),
@@ -121,6 +122,14 @@ pub enum Page {
     Games,
     Settings,
     Editor,
+    Watch,
+}
+
+impl Page {
+    /// It has the window to itself, without the strip of pages.
+    fn alone(self) -> bool {
+        matches!(self, Page::Editor | Page::Watch)
+    }
 }
 
 #[derive(Clone)]
@@ -196,6 +205,8 @@ pub struct Hit {
     pub clicked: bool,
 }
 
+/// To the window itself: fill the screen, or stop that.
+const WM_FULL: u32 = WM_APP + 40;
 /// The strip at the top, which is also what the window is moved by.
 pub const BAR: f32 = 56.0;
 
@@ -244,9 +255,23 @@ pub struct Ui {
     /// An open list of choices: its id.
     pub open: u64,
     pub deleting: Option<String>,
+    /// Clips are being chosen, and the names of those that are.
+    pub selecting: bool,
+    pub marked: Vec<String>,
+    /// Pictures of what notes can look like, and for which colour and language.
+    pub looks: Option<((u32, bool), Vec<windows::Win32::Graphics::Direct2D::ID2D1Bitmap>)>,
     /// The hotkey being changed: 0 saves the last minutes, then one per screen.
     pub capturing: Option<usize>,
     pub editor: Option<Editor>,
+    pub watch: Option<watch::Watch>,
+    /// How loud clips are played, and whether they are silent for now.
+    volume: f32,
+    quiet: bool,
+    /// The window fills the screen; this is where it was before.
+    full: Option<WINDOWPLACEMENT>,
+    no_cursor: bool,
+    /// Something fills the screen in front of the window.
+    covered: bool,
     typing: Option<Typing>,
     /// Put the cursor into the next box to type in and select what is there.
     pub type_now: bool,
@@ -259,6 +284,12 @@ pub struct Ui {
     /// The sound whose name is being changed, and the new name so far.
     pub sound_name: Option<(String, String)>,
     pub studio: studio::Studio,
+    /// Moves or stretches a layer, in the studio or in the editor.
+    grip: Option<studio::Grip>,
+    /// Which half of a layer's settings is open.
+    layer_tab: usize,
+    /// How large the layers are that can be arranged now, as fractions of the picture.
+    boxes: HashMap<usize, (f32, f32)>,
     pub pics: Pictures,
     pub logo: Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap>,
     /// Pictures that light up the background, and where they were.
@@ -348,6 +379,7 @@ impl Ui {
         self.page = page;
         self.open = 0;
         self.deleting = None;
+        self.stop_selecting();
         (self.carry, self.naming, self.sound_name) = (None, None, None);
         self.values.insert(id("page", 0), 0.0);
         self.again = true;
@@ -668,19 +700,21 @@ impl Ui {
             self.ear = None;
         }
         if self.page != Page::Studio && self.studio.busy() {
+            self.finish_studio();
             // Its cameras turn off with it.
             self.studio = studio::Studio::default();
         }
         let bar = all.top(BAR);
         match self.page {
             Page::Editor => self.editor_page(bar, all),
+            Page::Watch => self.watch_page(bar, all),
             _ => self.bar(bar),
         }
-        if self.page != Page::Editor && self.state.update.is_some() {
+        if !self.page.alone() && self.state.update.is_some() {
             self.new_version(&mut all);
         }
         match self.page {
-            Page::Editor => {}
+            Page::Editor | Page::Watch => {}
             Page::Home => self.home(all),
             Page::Clips => self.clips(all),
             Page::Sounds => self.sounds(all),
@@ -705,7 +739,9 @@ impl Ui {
         let i = &mut self.input;
         (i.pressed, i.released, i.double, i.wheel, i.key) = (false, false, false, 0.0, None);
         unsafe {
-            if let Ok(c) = LoadCursorW(None, self.cursor) {
+            if self.no_cursor {
+                SetCursor(None);
+            } else if let Ok(c) = LoadCursorW(None, self.cursor) {
                 SetCursor(Some(c));
             }
         }
@@ -723,7 +759,7 @@ impl Ui {
                     self.g().stretch(halo(*r), &b, self.th.glow);
                 }
             }
-        } else if self.page != Page::Editor {
+        } else if !self.page.alone() {
             // Elsewhere only a trace of it, from above.
             for i in 0..self.state.screens.len().min(2) {
                 if let Some(b) = self.pics.glow(&Pic::Screen(i)) {
@@ -806,12 +842,15 @@ impl Ui {
     /// The graphics card was reset, by a driver update for example.
     fn recover(&mut self) {
         if let Ok(s) = Surface::new(self.hwnd, self.s.scale) {
-            self.editor = None;
-            if self.page == Page::Editor {
+            (self.editor, self.watch) = (None, None);
+            if self.full.is_some() {
+                let _ = unsafe { PostMessageW(Some(self.hwnd), WM_FULL, WPARAM(0), LPARAM(0)) };
+            }
+            if self.page.alone() {
                 self.page = Page::Clips;
             }
             self.pics.clear();
-            self.logo = None;
+            (self.logo, self.looks) = (None, None);
             self.studio = studio::Studio::default();
             self.s = s;
             self.again = true;
@@ -897,17 +936,27 @@ impl Ui {
         self.redraw();
     }
 
+    /// Nobody can see the window.
+    fn pause(&mut self) {
+        if let Some(e) = &mut self.editor {
+            e.pause();
+        }
+        self.watch.iter().for_each(watch::Watch::pause);
+    }
+
     /// Follows the window: whether it is worth refreshing what it shows.
     fn tick(&mut self, timer: usize) {
         unsafe {
-            if IsIconic(self.hwnd).as_bool() {
+            if self.covered || IsIconic(self.hwnd).as_bool() {
+                // The next picture starts it again.
+                if timer == 3 {
+                    let _ = KillTimer(Some(self.hwnd), 3);
+                }
                 return;
             }
             match timer {
                 // Running clocks and buffers.
-                1 if self.page != Page::Editor && self.state.screens.iter().any(|s| s.recording.is_some() || s.kept.is_some()) => {
-                    self.redraw()
-                }
+                1 if !self.page.alone() && self.state.screens.iter().any(|s| s.recording.is_some() || s.kept.is_some()) => self.redraw(),
                 // The small pictures of the screens, only while the user is looking.
                 2 if matches!(self.page, Page::Home | Page::Studio) && GetForegroundWindow() == self.hwnd => {
                     for i in 0..self.state.screens.len() {
@@ -994,8 +1043,17 @@ fn create(main: HWND) -> Result<()> {
             of_game: None,
             open: 0,
             deleting: None,
+            selecting: false,
+            marked: vec![],
+            looks: None,
             capturing: None,
             editor: None,
+            watch: None,
+            volume: 1.0,
+            quiet: false,
+            full: None,
+            no_cursor: false,
+            covered: false,
             typing: None,
             type_now: false,
             ear: None,
@@ -1003,6 +1061,9 @@ fn create(main: HWND) -> Result<()> {
             naming: None,
             sound_name: None,
             studio: studio::Studio::default(),
+            grip: None,
+            layer_tab: 0,
+            boxes: HashMap::new(),
             pics: Pictures::new(hwnd),
             logo: None,
             lights: vec![],
@@ -1094,7 +1155,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             }
             WM_NCHITTEST => {
                 let is = DefWindowProcW(hwnd, msg, w, l);
-                if is.0 != HTCLIENT as isize {
+                if is.0 != HTCLIENT as isize || with(|u| u.full.is_some()) == Some(true) {
                     return is;
                 }
                 let mut p = POINT { x: point().0 as i32, y: point().1 as i32 };
@@ -1159,15 +1220,41 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             WM_SIZE => {
                 with(|u| {
                     if w.0 as u32 == SIZE_MINIMIZED {
-                        if let Some(e) = &mut u.editor {
-                            e.pause();
-                        }
+                        u.pause();
                     } else if u.s.resize(u.s.scale).is_err() {
                         u.recover();
                     }
                     u.redraw();
                 });
                 now();
+            }
+            WM_FULL => {
+                let style = GetWindowLongW(hwnd, GWL_STYLE);
+                let frame = WS_OVERLAPPEDWINDOW.0 as i32;
+                let mut now = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                let _ = GetWindowPlacement(hwnd, &mut now);
+                let Some(old) = with(|u| match u.full.take() {
+                    None => {
+                        u.full = Some(now);
+                        None
+                    }
+                    old => old,
+                }) else {
+                    return LRESULT(0);
+                };
+                if let Some(old) = old {
+                    SetWindowLongW(hwnd, GWL_STYLE, style | frame);
+                    let _ = SetWindowPlacement(hwnd, &old);
+                    let same = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED;
+                    let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, same);
+                } else {
+                    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                    let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info);
+                    let r = info.rcMonitor;
+                    SetWindowLongW(hwnd, GWL_STYLE, style & !frame);
+                    let (w, h) = (r.right - r.left, r.bottom - r.top);
+                    let _ = SetWindowPos(hwnd, None, r.left, r.top, w, h, SWP_NOZORDER | SWP_FRAMECHANGED);
+                }
             }
             WM_DPICHANGED => {
                 let r = *(l.0 as *const RECT);
@@ -1182,6 +1269,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                             u.send("keys on");
                         }
                     } else {
+                        u.covered = false;
                         u.send("refresh");
                         for i in 0..u.state.screens.len() {
                             u.pics.refresh(Pic::Screen(i));
@@ -1240,22 +1328,34 @@ pub fn toast(text: &str) {
     with(|u| u.toast(text));
 }
 
-/// Minimises the window while a game is in front, so it is not drawn meanwhile. Unlisted
-/// full-screen programs count only on the window's own screen, where they cover it.
-pub fn step_aside(games: &[String]) {
+fn fills_screen(window: HWND, r: &RECT) -> bool {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let known = unsafe { GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() };
+    let m = info.rcMonitor;
+    known && r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+}
+
+/// The window stays where it is but is not drawn while something fills its screen in front of it.
+pub fn step_aside() {
     let ui = WINDOW.get();
     unsafe {
-        let (front, mut pid) = (GetForegroundWindow(), 0);
-        GetWindowThreadProcessId(front, Some(&mut pid));
-        if ui.is_invalid() || front.is_invalid() || pid == std::process::id() || IsIconic(ui).as_bool() {
+        if ui.is_invalid() {
             return;
         }
-        let same_screen = MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(ui, MONITOR_DEFAULTTONEAREST);
-        let full = matches!(SHQueryUserNotificationState(), Ok(QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN));
-        let listed = || crate::record::audio::processes().iter().any(|p| p.0 == pid && games.iter().any(|g| g.eq_ignore_ascii_case(&p.2)));
-        if same_screen && full || listed() {
-            let _ = ShowWindow(ui, SW_SHOWMINNOACTIVE);
-        }
+        let (front, mut r, mut mine) = (GetForegroundWindow(), RECT::default(), RECT::default());
+        let _ = GetWindowRect(ui, &mut mine);
+        let covered = front != ui
+            && GetWindowRect(front, &mut r).is_ok()
+            && r.left <= mine.left
+            && r.top <= mine.top
+            && r.right >= mine.right
+            && r.bottom >= mine.bottom
+            && fills_screen(front, &r);
+        with(|u| {
+            if std::mem::replace(&mut u.covered, covered) != covered {
+                if covered { u.pause() } else { u.redraw() }
+            }
+        });
     }
 }
 
@@ -1382,9 +1482,14 @@ pub fn recording(folder: &Path, name: &str) -> Option<PathBuf> {
     (Path::new(name).file_name() == Some(name.as_ref()) && path.is_file()).then_some(path)
 }
 
-/// Puts a file on the clipboard, so that Ctrl+V sends it in a chat.
-pub fn copy_file(path: &Path) -> Result<()> {
-    let list: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0, 0]).collect();
+/// Paths one after the other, as Windows wants them.
+fn listed(paths: &[PathBuf]) -> Vec<u16> {
+    paths.iter().flat_map(|p| p.to_string_lossy().encode_utf16().chain([0]).collect::<Vec<_>>()).chain([0]).collect()
+}
+
+/// Puts files on the clipboard, so that Ctrl+V sends them in a chat.
+pub fn copy_files(paths: &[PathBuf]) -> Result<()> {
+    let list = listed(paths);
     let head = size_of::<DROPFILES>();
     unsafe {
         // Another program may be using it right now.
@@ -1411,8 +1516,12 @@ pub fn copy_file(path: &Path) -> Result<()> {
     }
 }
 
-pub fn recycle(path: &Path) -> bool {
-    let from: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0, 0]).collect();
+pub fn recycle(paths: &[PathBuf]) -> bool {
+    // An empty list means something else to Windows.
+    if paths.is_empty() {
+        return false;
+    }
+    let from = listed(paths);
     let mut op = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE,
         pFrom: PCWSTR(from.as_ptr()),
@@ -1467,14 +1576,17 @@ mod tests {
     #[test]
     #[ignore]
     fn files_can_be_pasted() {
-        let file = Path::new(r"C:\some folder\لعبة_1.mp4");
-        copy_file(file).unwrap();
+        let files = [r"C:\some folder\لعبة_1.mp4", r"C:\b.mp4"].map(PathBuf::from);
+        copy_files(&files).unwrap();
         unsafe {
             OpenClipboard(None).unwrap();
             let list = HDROP(GetClipboardData(CF_HDROP.0 as u32).unwrap().0);
             let mut name = [0u16; 300];
-            let n = DragQueryFileW(list, 0, Some(&mut name)) as usize;
-            assert_eq!((DragQueryFileW(list, u32::MAX, None), String::from_utf16_lossy(&name[..n])), (1, file.display().to_string()));
+            assert_eq!(DragQueryFileW(list, u32::MAX, None), 2);
+            for (i, file) in files.iter().enumerate() {
+                let n = DragQueryFileW(list, i as u32, Some(&mut name)) as usize;
+                assert_eq!(String::from_utf16_lossy(&name[..n]), file.display().to_string());
+            }
             CloseClipboard().unwrap();
         }
     }

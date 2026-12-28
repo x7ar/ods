@@ -172,6 +172,7 @@ impl App {
                 c.stop();
             }
             self.chime(When::Stop);
+            self.note_record(note::STOPPED, index);
         } else {
             self.record(hwnd, index);
         }
@@ -191,6 +192,13 @@ impl App {
             c.record(path);
         }
         self.chime(When::Start);
+        self.note_record(note::STARTED, index);
+    }
+
+    fn note_record(&self, title: &'static str, index: usize) {
+        if self.cfg.notes_record {
+            note::show(title, pages::screen_name(index), &self.cfg);
+        }
     }
 
     /// Keeps the last minutes of one screen, or of every screen that has them.
@@ -250,7 +258,7 @@ impl App {
                     let which = which.join(if lang::english() { " and " } else { " و" });
                     let text = say!("الشاشة {which}: انحفظ {had}", "Screen {which}: saved the {had}");
                     if self.cfg.notes {
-                        note::show(say!("الشاشة {which} · {had}", "Screen {which} · {had}"));
+                        note::show(note::SAVED, say!("الشاشة {which} · {had}", "Screen {which} · {had}"), &self.cfg);
                     }
                     ui::toast(&text);
                 }
@@ -318,8 +326,9 @@ impl App {
         let old = std::mem::replace(&mut self.cfg, new);
         if old.route != self.cfg.route {
             audio::set_route(&self.cfg.route);
+            audio::set_even(self.cfg.even);
         }
-        if (&old.layers, &old.hidden) != (&self.cfg.layers, &self.cfg.hidden) {
+        if (&old.layers, &old.hidden, old.layers_apart) != (&self.cfg.layers, &self.cfg.hidden, self.cfg.layers_apart) {
             studio::set(&self.cfg);
         }
         lang::set(self.cfg.english);
@@ -327,7 +336,10 @@ impl App {
         if self.listening && keys(&old) != keys(&self.cfg) {
             self.register_hotkeys(hwnd, true);
         }
-        // So that the user hears what they chose.
+        // So that the user sees and hears what they chose.
+        if (old.note_look, old.note_place) != (self.cfg.note_look, self.cfg.note_place) {
+            note::show(note::SAVED, say!("الشاشة 1 · {}", "Screen 1 · {}", pages::last(self.cfg.replay_seconds)), &self.cfg);
+        }
         if (old.sound_volume, &old.sound_saved) != (self.cfg.sound_volume, &self.cfg.sound_saved) {
             self.chime(When::Saved);
         } else if old.sound_start != self.cfg.sound_start {
@@ -365,10 +377,16 @@ impl App {
                 }
             }
             "delete" => {
-                let gone = file().is_some_and(|f| ui::recycle(&f));
-                if gone {
-                    let _ = std::fs::remove_file(page::notes_file(rest));
-                } else {
+                // Several names have a / between them, which no name can contain.
+                let files: Vec<_> = rest.split('/').filter_map(|n| ui::recording(&self.cfg.folder, n)).collect();
+                let done = ui::recycle(&files);
+                let (left, gone): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| f.exists());
+                for f in &gone {
+                    let _ = std::fs::remove_file(page::notes_file(&f.file_name().unwrap_or_default().to_string_lossy()));
+                }
+                let tapes: Vec<_> = gone.iter().map(|f| studio::tape::file(f)).filter(|f| f.exists()).collect();
+                ui::recycle(&tapes);
+                if !done || !left.is_empty() {
                     self.notify(hwnd, "ما قدرت أحذف التسجيل، ممكن إنه مفتوح في برنامج ثاني.");
                 }
             }
@@ -377,7 +395,7 @@ impl App {
             // Shows and plays what comes when a clip is saved, without saving one.
             "try" => {
                 self.chime(When::Saved);
-                note::show(say!("الشاشة 1 · {}", "Screen 1 · {}", pages::last(self.cfg.replay_seconds)));
+                note::show(note::SAVED, say!("الشاشة 1 · {}", "Screen 1 · {}", pages::last(self.cfg.replay_seconds)), &self.cfg);
             }
             _ => {} // "refresh": the push below is the answer.
         }
@@ -713,6 +731,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             WM_TIMER => {
                 app.check_games(hwnd);
                 app.played.look(&app.cfg.route, &app.cfg.games);
+                studio::tape::keep(app.captures.iter().flatten().filter_map(|c| c.recording).min(), app.cfg.replay_seconds);
                 if app.cfg.updates && now() > app.next_look {
                     app.look(hwnd, false);
                 }
@@ -720,7 +739,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 if std::mem::replace(&mut app.dark, dark) != dark || app.paused.is_some_and(|t| now() > t) {
                     app.follow(hwnd);
                 }
-                ui::step_aside(&app.cfg.games);
+                ui::step_aside();
             }
             WM_UI => app.command(hwnd, &command),
             // The taskbar started after us (at logon) or restarted, and has lost the icon.
@@ -787,6 +806,7 @@ fn main() -> Result<()> {
     let cfg = Config::load(&beside_program(SETTINGS))
         .unwrap_or_else(|e| fail(&format!("خطأ في ملف الإعدادات recorder.ini\nError in the settings file recorder.ini:\n{e}")));
     audio::set_route(&cfg.route);
+    audio::set_even(cfg.even);
     studio::set(&cfg);
     lang::set(cfg.english);
     unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL)? };
@@ -808,6 +828,7 @@ fn main() -> Result<()> {
         }
         export::tidy();
         store::tidy(&cfg.folder);
+        studio::tape::tidy(&cfg.folder);
         export::leftovers(&cfg.folder);
         let instance = GetModuleHandleW(None)?.into();
         let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance, lpszClassName: w!("recorder"), ..Default::default() };

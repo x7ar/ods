@@ -2,17 +2,20 @@
 //! and exporting, which ffmpeg does.
 use crate::editor::page::Text;
 use crate::editor::player::{Decoder, Sound};
+use crate::studio::Layer;
+use crate::studio::paint::{Place, Sheet};
+use crate::studio::tape::Tape;
 use crate::ui::gfx::{Rect, offscreen};
-use crate::ui::pictures::Pixels;
+use crate::ui::pictures::{Pixels, decode};
 use crate::{beside_program, ui};
 use nnnoiseless::DenoiseState;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::{OnceLock, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
@@ -51,10 +54,16 @@ fn spawn(program: &str, args: &[String], dir: &Path) -> Res<Child> {
     Ok(child)
 }
 
+/// Writes what a program reads while it runs.
+type Feed = Box<dyn FnOnce(ChildStdin) + Send>;
+
 /// Runs to the end, passing each line of output on; the callback returns false to stop.
-fn run(program: &str, args: &[String], dir: &Path, mut line: impl FnMut(&str) -> bool) -> Res<()> {
+fn run(program: &str, args: &[String], dir: &Path, feed: Option<Feed>, mut line: impl FnMut(&str) -> bool) -> Res<()> {
     let mut child = spawn(program, args, dir)?;
-    drop(child.stdin.take());
+    if let (Some(to), Some(feed)) = (child.stdin.take(), feed) {
+        // It ends by itself: once the program is gone, writing fails.
+        std::thread::spawn(move || feed(to));
+    }
     let mut err = child.stderr.take().ok_or("stderr")?;
     let errors = std::thread::spawn(move || {
         let mut b = Vec::new();
@@ -72,8 +81,12 @@ fn run(program: &str, args: &[String], dir: &Path, mut line: impl FnMut(&str) ->
 }
 
 pub fn ffmpeg(args: Vec<String>, dir: &Path, line: impl FnMut(&str) -> bool) -> Res<()> {
+    fed(args, dir, None, line)
+}
+
+fn fed(args: Vec<String>, dir: &Path, feed: Option<Feed>, line: impl FnMut(&str) -> bool) -> Res<()> {
     let start = ["-hide_banner", "-v", "error", "-y"].map(String::from);
-    run("ffmpeg", &[start.as_slice(), &args].concat(), dir, line)
+    run("ffmpeg", &[start.as_slice(), &args].concat(), dir, feed, line)
 }
 
 fn strings(args: &[&str]) -> Vec<String> {
@@ -149,6 +162,26 @@ pub fn frames(file: PathBuf, dir: PathBuf, step: f64, wanted: Weak<()>, mut give
     });
 }
 
+/// The pictures of a moving one, small and not more than a few seconds: its size, how long one is
+/// shown, and all of them.
+pub fn reel(file: &str) -> Option<(u32, u32, f32, Vec<Vec<u8>>)> {
+    const FPS: u32 = 15;
+    let _ = wasapi::initialize_mta().ok();
+    let format = windows::Win32::Graphics::Imaging::GUID_WICPixelFormat32bppPBGRA;
+    let (w, h, _) = decode(&std::fs::read(file).ok()?, 480, &format).ok()?;
+    let filter = format!("fps={FPS},scale={w}:{h}:flags=lanczos,format=rgba,premultiply=inplace=1,format=bgra");
+    let args = ["-v", "error", "-i", file, "-vf", &filter, "-t", "8", "-f", "rawvideo", "-"];
+    let mut child = spawn("ffmpeg", &strings(&args), &beside_program("")).ok()?;
+    let mut out = child.stdout.take()?;
+    let mut list = vec![];
+    let mut picture = vec![0u8; (w * h * 4) as usize];
+    while out.read_exact(&mut picture).is_ok() {
+        list.push(picture.clone());
+    }
+    let _ = child.wait();
+    (!list.is_empty()).then_some((w, h, 1.0 / FPS as f32, list))
+}
+
 /// Makes `clean<track>.m4a`, the same sound without background noise.
 pub fn clean(dir: PathBuf, sound: Sound, track: usize) {
     std::thread::spawn(move || {
@@ -215,10 +248,73 @@ pub struct Job {
     /// Kept parts of the recording, in seconds.
     pub parts: Vec<(f64, f64)>,
     pub texts: Vec<Text>,
+    /// What was arranged in the studio or added here, the one on top last, and what it reacts to.
+    pub layers: Vec<Layer>,
+    pub tape: Arc<Tape>,
     /// The sound stream in the recording that is the first track.
     pub first: usize,
     /// (volume, use the cleaned version) per track.
     pub tracks: Vec<(f32, bool)>,
+}
+
+/// The layers of a job as ffmpeg gets them: those that never change on one sheet in a file, and the
+/// others on a second one that is drawn for every picture.
+#[derive(Default)]
+struct Sheets {
+    /// From the lowest to the highest: whether it moves, and its places.
+    all: Vec<(bool, Place)>,
+    /// Their sizes: still and moving.
+    size: [(u32, u32); 2],
+    moving: Vec<Layer>,
+}
+
+impl Sheets {
+    fn new(job: &Job) -> Res<Sheets> {
+        let mut out = Sheets::default();
+        let mut places = [vec![].into_iter(), vec![].into_iter()];
+        for (k, moving) in [false, true].into_iter().enumerate() {
+            let mine: Vec<Layer> = job.layers.iter().filter(|l| l.moves() == moving).cloned().collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let work = || -> windows::core::Result<_> {
+                let (mut sheet, places) = Sheet::new(&mine, &job.tape, job.size)?;
+                Ok((sheet.size, places, if moving { vec![] } else { sheet.draw(0.0)? }))
+            };
+            let (size, at, pixels) = work().map_err(|e| e.message())?;
+            if !moving {
+                std::fs::write(job.dir.join("still.bgra"), plain(pixels)).map_err(|e| e.to_string())?;
+            } else if at.iter().any(Option::is_some) {
+                out.moving = mine;
+            }
+            (out.size[k], places[k]) = (size, at.into_iter());
+        }
+        out.all = job.layers.iter().filter_map(|l| Some((l.moves(), places[l.moves() as usize].next()??))).collect();
+        Ok(out)
+    }
+
+    /// Draws what moves for one kept part of the recording.
+    fn feed(&self, job: &Job, (a, b): (f64, f64)) -> Option<Feed> {
+        if self.moving.is_empty() {
+            return None;
+        }
+        let (layers, tape, video, fps) = (self.moving.clone(), job.tape.clone(), job.size, job.fps as f64);
+        Some(Box::new(move |mut to| {
+            let _ = wasapi::initialize_mta().ok();
+            let mut work = || -> windows::core::Result<()> {
+                let (mut sheet, _) = Sheet::new(&layers, &tape, video)?;
+                for i in 0..((b - a) * fps).ceil() as u32 + 2 {
+                    if to.write_all(&plain(sheet.draw(a + i as f64 / fps)?)).is_err() {
+                        break;
+                    }
+                }
+                Ok(())
+            };
+            if let Err(e) = work() {
+                crate::log(&format!("layers: {e}"));
+            }
+        }))
+    }
 }
 
 impl Job {
@@ -236,13 +332,16 @@ impl Job {
 fn picture(path: &Path, t: &Text, (w, h): (u32, u32)) -> Res<()> {
     let draw = |c: &crate::ui::gfx::Canvas| _ = t.draw(c, Rect::new(0.0, 0.0, w as f32, h as f32));
     let pixels = offscreen(w, h, 1.0, draw, |_, p| p.to_vec()).map_err(|e| e.message())?;
-    // Direct2D multiplies colours by their alpha; ffmpeg expects them plain.
-    let plain = |p: &[u8; 4]| match p[3] {
-        0 => [0; 4],
-        a => [0, 1, 2, 3].map(|i| if i == 3 { a } else { (p[i] as u32 * 255 / a as u32).min(255) as u8 }),
-    };
-    let out: Vec<u8> = pixels.as_chunks::<4>().0.iter().flat_map(plain).collect();
-    std::fs::write(path, out).map_err(|e| e.to_string())
+    std::fs::write(path, plain(pixels)).map_err(|e| e.to_string())
+}
+
+/// Direct2D multiplies colours by their alpha; ffmpeg gets them wrong like that and right without.
+fn plain(mut pixels: Vec<u8>) -> Vec<u8> {
+    for p in pixels.as_chunks_mut::<4>().0.iter_mut().filter(|p| !matches!(p[3], 0 | 255)) {
+        let a = p[3] as u32;
+        (0..3).for_each(|i| p[i] = (p[i] as u32 * 255 / a).min(255) as u8);
+    }
+    pixels
 }
 
 /// How to write the video on this computer: with its graphics card if possible, else its processor.
@@ -262,7 +361,7 @@ fn encoder(dir: &Path) -> &'static [&'static str] {
 }
 
 /// ffmpeg arguments for one kept part. `last` is the finished file; otherwise a piece to be joined.
-fn part_args(job: &Job, encoder: &[&str], input: &str, (a, b): (f64, f64), out: &str, last: bool) -> Vec<String> {
+fn part_args(job: &Job, sheets: &Sheets, encoder: &[&str], input: &str, (a, b): (f64, f64), out: &str, last: bool) -> Vec<String> {
     let copy = job.untouched && last;
     let start = format!("{a:.6}");
     let mut args = Vec::new();
@@ -290,9 +389,34 @@ fn part_args(job: &Job, encoder: &[&str], input: &str, (a, b): (f64, f64), out: 
         });
         filters.push(format!("[0:v]fps={}:start_time=0,tpad=stop_mode=clone:stop_duration=1{crop}[v]", job.fps));
         picture = "[v]".into();
-        let size = format!("{}x{}", job.size.0, job.size.1);
+        let raw = |(w, h): (u32, u32)| strings(&["-f", "rawvideo", "-pixel_format", "bgra", "-video_size", &format!("{w}x{h}")]);
+        // Every layer is cut out of its sheet, and then they go over the picture in their order.
+        for (k, moving) in [false, true].into_iter().enumerate() {
+            let count = sheets.all.iter().filter(|l| l.0 == moving).count();
+            if count == 0 {
+                continue;
+            }
+            args.extend(raw(sheets.size[k]));
+            if moving {
+                args.extend(strings(&["-framerate", &job.fps.to_string(), "-i", "pipe:0"]));
+            } else {
+                args.extend(strings(&["-i", "still.bgra"]));
+            }
+            let names: String = (0..count).map(|i| format!("[s{k}_{i}]")).collect();
+            filters.push(format!("[{inputs}:v]scale=out_color_matrix=bt709,format=yuva420p,split={count}{names}"));
+            inputs += 1;
+        }
+        let mut next = [0, 0];
+        for (z, (moving, Place { sheet, size, video })) in sheets.all.iter().enumerate() {
+            let k = *moving as usize;
+            filters.push(format!("[s{k}_{}]crop={}:{}:{}:{}[c{z}]", next[k], size.0, size.1, sheet.0, sheet.1));
+            filters.push(format!("{picture}[c{z}]overlay={}:{}[l{z}]", video.0, video.1));
+            picture = format!("[l{z}]");
+            next[k] += 1;
+        }
         for (i, Text { a: from, b: to, .. }) in job.texts.iter().enumerate().filter(|(_, t)| t.a < b && t.b > a) {
-            args.extend(strings(&["-f", "rawvideo", "-pixel_format", "bgra", "-video_size", &size, "-i", &format!("text{i}.bgra")]));
+            args.extend(raw(job.size));
+            args.extend(strings(&["-i", &format!("text{i}.bgra")]));
             filters.push(format!("[{inputs}:v]scale=out_color_matrix=bt709,format=yuva420p[p{i}]"));
             filters.push(format!("{picture}[p{i}]overlay=enable='gte(t,{:.6})*lt(t,{:.6})'[t{i}]", from - a, to - a));
             picture = format!("[t{i}]");
@@ -423,6 +547,7 @@ fn render(job: &Job) -> Res<String> {
     for (i, t) in job.texts.iter().enumerate() {
         picture(&dir.join(format!("text{i}.bgra")), t, job.size)?;
     }
+    let sheets = Sheets::new(job)?;
     let stem = input.file_stem().unwrap_or_default().to_string_lossy().to_string();
     let name = (1..).map(|n| format!("{stem}_edit{n}.mp4")).find(|n| !folder.join(n).exists()).ok_or("name")?;
     // Only a complete export gets the real name.
@@ -444,12 +569,12 @@ fn render(job: &Job) -> Res<String> {
     let encoder = if job.untouched && job.parts.len() == 1 { &[] } else { encoder(dir) };
     let mut work = || -> Res<()> {
         if let [only] = job.parts[..] {
-            return ffmpeg(part_args(job, encoder, &source, only, &target, true), dir, progress(0.0));
+            return fed(part_args(job, &sheets, encoder, &source, only, &target, true), dir, sheets.feed(job, only), progress(0.0));
         }
         let mut list = String::new();
         for (i, p) in job.parts.iter().enumerate() {
             let piece = format!("piece{i}.mov");
-            ffmpeg(part_args(job, encoder, &source, *p, &piece, false), dir, progress(before))?;
+            fed(part_args(job, &sheets, encoder, &source, *p, &piece, false), dir, sheets.feed(job, *p), progress(before))?;
             list += &format!("file {piece}\n");
             before += p.1 - p.0;
         }
@@ -505,18 +630,76 @@ mod tests {
             untouched: false,
             parts: vec![(0.0, 2.009), (3.0, 3.001), (5.0, 6.0)],
             texts: vec![Text::new(5.5, 9.0), Text::new(0.0, 1.0)],
+            layers: vec![],
+            tape: Arc::default(),
             first: 1,
             tracks: vec![(1.0, false), (0.5, true)],
         };
         job.snap();
         assert_eq!(job.parts, [(0.0, 121.0 / 60.0), (5.0, 6.0)]); // whole frames
-        let args = part_args(&job, &["x"], "in.mp4", (5.0, 6.0), "piece1.mov", false).join(" ");
+        let none = Sheets::default();
+        let args = part_args(&job, &none, &["x"], "in.mp4", (5.0, 6.0), "piece1.mov", false).join(" ");
         assert!(args.contains("[0:a:1]volume=1.000") && args.contains("-i clean1.m4a") && args.contains("[1:a]volume=0.500"));
         // Only the text visible in this part, at its time within the part.
         assert!(args.contains("640x360 -i text0.bgra") && !args.contains("text1.bgra") && args.contains("[2:v]scale"));
         assert!(args.contains("[v][p0]overlay=enable='gte(t,0.500000)*lt(t,4.000000)'[t0]") && args.contains("-map [t0]"));
         (job.crop, job.size) = (Some([202, 360, 100, 0]), (1080, 1920));
-        let args = part_args(&job, &["x"], "in.mp4", (5.0, 6.0), "piece1.mov", false).join(" ");
+        let args = part_args(&job, &none, &["x"], "in.mp4", (5.0, 6.0), "piece1.mov", false).join(" ");
         assert!(args.contains(",crop=202:360:100:0,scale=1080:1920:") && args.contains("1080x1920 -i text0.bgra"));
+    }
+
+    /// Exports a made-up video with layers through ffmpeg, and looks at the colours that come out.
+    #[test]
+    fn layers_are_laid_over() {
+        use crate::studio::Kind;
+        let _ = wasapi::initialize_mta().ok();
+        let dir = std::env::temp_dir().join(format!("recorder-layers-{}", crate::record::audio::now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let grey = ["-f", "lavfi", "-i", "color=c=0x505050:s=640x360:r=30:d=2", "-pix_fmt", "yuv420p", "-c:v", "libx264"];
+        ffmpeg(strings(&[&grey[..], &["-colorspace", "bt709", "in.mp4"]].concat()), &dir, |_| true).unwrap();
+        let shape = |x: f32, ink: u32| Layer { x, size: 0.2, ink, ..Layer::new(1, Kind::Shape, "") };
+        // The clock moves and lies between the two others.
+        let clock = Layer { x: 0.5, y: 0.5, size: 0.2, style: 1, ink: 3, ..Layer::new(1, Kind::Clock, "") };
+        let half = Layer { alpha: 0.5, ..shape(0.8, 0) };
+        let job = Job {
+            file: dir.join("in.mp4"),
+            dir: dir.clone(),
+            fps: 30,
+            size: (640, 360),
+            crop: None,
+            small: false,
+            untouched: false,
+            parts: vec![(0.5, 1.5)],
+            texts: vec![],
+            layers: vec![shape(0.2, 3), clock, half],
+            tape: Arc::default(),
+            first: 0,
+            tracks: vec![],
+        };
+        let sheets = Sheets::new(&job).unwrap();
+        assert_eq!(sheets.all.iter().map(|l| l.0).collect::<Vec<_>>(), [false, true, false]);
+        let source = job.file.to_string_lossy();
+        let args = part_args(&job, &sheets, &["libx264", "-qp", "1"], &source, job.parts[0], "out.mp4", true);
+        fed(args, &dir, sheets.feed(&job, job.parts[0]), |_| true).unwrap();
+        ffmpeg(
+            strings(&["-i", "out.mp4", "-vf", "scale=in_color_matrix=bt709", "-pix_fmt", "bgra", "-f", "rawvideo", "out.raw"]),
+            &dir,
+            |_| true,
+        )
+        .unwrap();
+        let raw = std::fs::read(dir.join("out.raw")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(raw.len(), 30 * 640 * 360 * 4);
+        let ink = crate::studio::INKS[3];
+        let [b, g, r, _] = ink.to_le_bytes();
+        for picture in [0, 29] {
+            let at = |x: usize, y: usize| <[u8; 3]>::try_from(&raw[(picture * 640 * 360 + y * 640 + x) * 4..][..3]).unwrap();
+            let close = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 6);
+            assert!(close(at(128, 180), [b, g, r]), "{:?}", at(128, 180));
+            assert!(close(at(512, 180), [0xa8; 3]), "{:?}", at(512, 180));
+            assert!(close(at(320, 20), [0x50; 3]), "{:?}", at(320, 20));
+            // The dark box behind the time.
+            assert!(at(320, 150)[1] < 0x40 || at(320, 150)[1] > 0x90);
+        }
     }
 }

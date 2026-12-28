@@ -31,6 +31,9 @@ pub const MIC: char = '\u{e720}';
 const CLOSE: char = '\u{e8bb}';
 const MAXIMIZE: char = '\u{e922}';
 const RESTORE: char = '\u{e923}';
+const CHECK: char = '\u{e73e}';
+const SELECT: char = '\u{e762}';
+const COPY: char = '\u{e8c8}';
 const MINIMIZE: char = '\u{e921}';
 
 /// "آخر 5 دقايق" or "last 5 minutes", with the forms Arabic uses for one, two, few and many.
@@ -467,14 +470,26 @@ impl Ui {
                 })
                 .collect();
             let mut top = col.top(62.0);
-            let mut tools = top.left(580.0).middle(580.0, 40.0);
+            if u.selecting {
+                u.marked_bar(top, &shown);
+                col.top(20.0);
+                return u.clip_rows(col, r, &shown);
+            }
+            u.clip_keys(&shown);
+            let label = "تحديد";
+            let wide = (580.0 + u.fit(true, label)).min(top.w - 262.0);
+            let mut tools = top.left(wide).middle(wide, 40.0);
+            if u.tool(id("select", 0), tools.left(u.fit(true, label)), SELECT, label, "", !shown.is_empty()) {
+                (u.selecting, u.again) = (true, true);
+            }
+            tools.left(8.0);
             let label = "المجلد";
             if u.button(id("folder", 0), tools.left(u.fit(true, label)), Some(FOLDER), label, Look::Plain) {
                 u.send("folder");
             }
             tools.left(12.0);
             let kinds = ["الكل", "آخر الدقايق", "تسجيلات", "معدّلة"];
-            if let Some(i) = u.choice(id("filter", 0), tools.left(440.0), &kinds, Some(u.filter)) {
+            if let Some(i) = u.choice(id("filter", 0), tools.left(tools.w.min(440.0)), &kinds, Some(u.filter)) {
                 u.filter = i;
             }
             u.label(top.top(38.0), "المقاطع", TITLE, th.text);
@@ -524,6 +539,105 @@ impl Ui {
         });
     }
 
+    pub fn stop_selecting(&mut self) {
+        self.selecting = false;
+        self.marked.clear();
+    }
+
+    fn mark(&mut self, name: &str) {
+        (self.selecting, self.deleting, self.again) = (true, None, true);
+        match self.marked.iter().position(|m| m == name) {
+            Some(i) => _ = self.marked.remove(i),
+            None => self.marked.push(name.into()),
+        }
+    }
+
+    fn clip_keys(&mut self, shown: &[usize]) {
+        let ctrl = self.input.ctrl;
+        match self.input.key.map(VIRTUAL_KEY) {
+            Some(VK_A) if ctrl => {
+                self.marked = shown.iter().map(|i| self.state.clips[*i].name.clone()).collect();
+                self.selecting = !shown.is_empty();
+            }
+            Some(VK_C) if ctrl && self.selecting => self.copy_marked(),
+            Some(VK_DELETE) if !self.marked.is_empty() => self.deleting = Some(String::new()),
+            Some(VK_ESCAPE) if self.selecting => self.stop_selecting(),
+            _ => return,
+        }
+        (self.input.key, self.again) = (None, true);
+    }
+
+    fn copy_marked(&mut self) {
+        let files: Vec<_> = self.marked.iter().map(|n| self.state.cfg.folder.join(n)).collect();
+        if files.is_empty() {
+            return;
+        }
+        match copy_files(&files) {
+            Ok(()) => self.toast("انتسخت. الصقها وين ما تبي بـ Ctrl+V."),
+            Err(e) => self.toast(say!("ما انتسخت: {e}", "They were not copied: {e}")),
+        }
+    }
+
+    /// What can be done with the clips that are chosen.
+    fn marked_bar(&mut self, mut top: Rect, shown: &[usize]) {
+        let th = self.th;
+        // Never something that cannot be seen here.
+        let mine = |u: &Ui, i: &usize| u.marked.contains(&u.state.clips[*i].name);
+        let chosen: Vec<usize> = shown.iter().copied().filter(|i| mine(self, i)).collect();
+        self.marked = chosen.iter().map(|i| self.state.clips[*i].name.clone()).collect();
+        self.clip_keys(shown);
+        let (count, bytes) = (chosen.len(), chosen.iter().map(|i| self.state.clips[*i].size).sum());
+        let mut tools = top.left((top.w - 190.0).min(640.0));
+        tools = tools.middle(tools.w, 40.0);
+        if count > 0 && self.deleting.is_some() {
+            if self.button(
+                id("sure-all", 0),
+                tools.left(210.0),
+                Some(TRASH),
+                &say!("انقلها للسلة ({count})", "To the bin ({count})"),
+                Look::Danger,
+            ) {
+                self.send(format!("delete {}", self.marked.join("/")));
+                self.deleting = None;
+                self.stop_selecting();
+            }
+            tools.left(8.0);
+            if self.button(id("keep-all", 0), tools.left(80.0), None, "لا", Look::Plain) {
+                self.deleting = None;
+            }
+        } else {
+            let all = count == shown.len();
+            let actions = [
+                (CROSS, "خلاص", true),
+                (TRASH, "احذف", count > 0),
+                (COPY, "انسخها", count > 0),
+                (CHECK, if all { "شيل التحديد" } else { "حدد الكل" }, true),
+            ];
+            for (k, (icon, name, useful)) in actions.into_iter().enumerate() {
+                let b = tools.left(self.fit(true, name));
+                tools.left(8.0);
+                if !self.tool(id("marked", k), b, icon, name, "", useful) {
+                    continue;
+                }
+                self.again = true;
+                match k {
+                    0 => self.stop_selecting(),
+                    1 => self.deleting = Some(String::new()),
+                    2 => self.copy_marked(),
+                    _ if all => self.marked.clear(),
+                    _ => self.marked = shown.iter().map(|i| self.state.clips[*i].name.clone()).collect(),
+                }
+            }
+        }
+        self.label(top.top(38.0), &say!("محدد {count}", "{count} selected"), TITLE, th.text);
+        let note = if count == 0 {
+            crate::lang::tr("اضغط على المقاطع اللي تبيها").to_string()
+        } else {
+            say!("حجمها {}", "They take {}", size(bytes))
+        };
+        self.label(top, &note, SMALL, th.muted);
+    }
+
     fn clip_rows(&mut self, col: &mut Rect, view: Rect, shown: &[usize]) {
         let gap = 20.0;
         let n = ((col.w + gap) / (270.0 + gap)).floor().max(1.0);
@@ -555,7 +669,8 @@ impl Ui {
             self.g().image(shot, 14.0, &b);
         }
         let h = self.hit(id("shot", i), shot);
-        let t = self.ease(id("shot", i), h.hover as u8 as f32);
+        let marked = self.selecting && self.marked.contains(&name);
+        let t = self.ease(id("shot", i), (h.hover && !self.selecting) as u8 as f32);
         if t > 0.01 {
             self.g().fill(shot, 14.0, dark(0.38 * t));
             let m = shot.middle(54.0, 54.0);
@@ -581,11 +696,32 @@ impl Ui {
             self.g().fill(tag, 8.0, back);
             self.g().text(tag, text, SMALL.bold(), Side::Center, ink);
         }
+        if self.selecting {
+            if !marked {
+                self.g().fill(shot, 14.0, dark(if h.hover { 0.15 } else { 0.4 }));
+            } else {
+                self.g().frame(shot, 14.0, 3.5, th.accent);
+            }
+            let tick = Rect::new(shot.x + 10.0, shot.y + 10.0, 30.0, 30.0);
+            self.g().fill(tick, 15.0, if marked { th.accent } else { dark(0.6) });
+            self.g().frame(tick, 15.0, 2.0, if marked { th.accent } else { th.white });
+            if marked {
+                self.g().icon(tick, CHECK, 16.0, th.ink);
+            }
+        }
         if h.clicked {
-            self.send(format!("open {name}"));
+            // With Ctrl as in Windows' own folders.
+            if self.selecting || self.page == Page::Clips && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
+                self.mark(&name);
+            } else {
+                self.watch(&name);
+            }
         }
         cell.top(10.0);
         let mut row = cell.top(36.0);
+        if self.selecting {
+            return self.clip_words(row, &name, screen, time);
+        }
         if self.deleting.as_deref() == Some(&name) {
             if self.button(id("sure", i), row.right(146.0), Some(TRASH), "انقله للسلة", Look::Danger) {
                 self.deleting = None;
@@ -609,6 +745,11 @@ impl Ui {
             self.deleting = Some(name.clone());
         }
         row.left(6.0);
+        self.clip_words(row, &name, screen, time);
+    }
+
+    fn clip_words(&self, row: Rect, name: &str, screen: Option<u32>, time: u64) {
+        let th = self.th;
         let mut words = row.middle(row.w, 38.0);
         let (title, note) = match screen {
             Some(s) => (screen_name(s as usize - 1), when(time)),
@@ -925,8 +1066,10 @@ impl Ui {
     /// What is shown and heard when a clip is saved, and the user's own sounds.
     fn notices(&mut self, col: &mut Rect) {
         let (th, cfg) = (self.th, self.state.cfg.clone());
-        let mut c = self.section(col, "الإشعار", 2);
+        let mut c = self.section(col, "الإشعار", 6);
         self.switch(&mut c, "notes", cfg.notes, "تنبيه إذا انحفظ مقطع", "يطلع ثواني، وما يظهر في الفيديو.");
+        self.switch(&mut c, "notes_record", cfg.notes_record, "تنبيه إذا بدأ التسجيل أو وقف", "للتسجيل العادي، بنفس الشكل.");
+        self.note_looks(&mut c, &cfg);
         let mut row = self.row(&mut c, "شكله وصوته", "يطلع لك الحين بدون ما ينحفظ شي.");
         if self.button(id("try", 0), row.left(120.0), Some(PLAY), "جرّبه", Look::Accent) {
             self.send("try");
@@ -962,6 +1105,53 @@ impl Ui {
         let w = self.fit(true, "ارفع صوت من جهازك");
         if self.button(id("add-sound", 0), c.top(40.0).right(w), Some(PLUS), "ارفع صوت من جهازك", Look::Plain) {
             self.send("sound");
+        }
+    }
+
+    /// What notes look like, as they are, and where they come.
+    fn note_looks(&mut self, c: &mut Rect, cfg: &Config) {
+        let th = self.th;
+        let now = (cfg.accent, cfg.english);
+        if self.looks.as_ref().is_none_or(|l| l.0 != now) {
+            let what = say!("الشاشة 1 · {}", "Screen 1 · {}", last(cfg.replay_seconds));
+            let one = |look: usize| {
+                let note = note::Note { title: note::SAVED, what: what.clone(), look, accent: th.accent };
+                note.picture(1.0).and_then(|(w, h, pixels)| self.g().bitmap(w, h, &pixels))
+            };
+            let made: Vec<_> = (0..note::LOOKS.len()).filter_map(|i| one(i).ok()).collect();
+            self.looks = Some((now, made));
+        }
+        let mut row = c.top(132.0);
+        self.g().line(row.x, row.y, row.end(), row.y, 1.0, th.line);
+        self.label(row.top(34.0), "شكله", BODY, th.text);
+        let w = (row.w + 10.0) / note::LOOKS.len() as f32;
+        for (i, (name, size)) in note::LOOKS.into_iter().enumerate() {
+            let mut cell = row.right(w - 10.0);
+            row.right(10.0);
+            cell.h = 90.0;
+            let h = self.hit(id("note-look", i), cell);
+            let mine = cfg.note_look as usize == i;
+            self.g().fill(cell, 11.0, if h.hover { th.line } else { th.raised });
+            if mine {
+                self.g().frame(cell, 11.0, 2.5, th.accent);
+            }
+            let ink = if mine { th.text } else { th.muted };
+            self.g().text(cell.bottom(30.0), name, SMALL.bold(), Side::Center, ink);
+            // The widest one tells how much smaller all of them are here.
+            let k = (cell.w - 16.0) / 372.0;
+            if let Some(b) = self.looks.as_ref().and_then(|l| l.1.get(i)) {
+                self.g().stretch(cell.middle(size.0 * k, size.1 * k), b, 1.0);
+            }
+            if h.clicked {
+                self.set("note_look", i);
+            }
+        }
+        let mut row = self.row(c, "مكان الإشعار", "على الشاشة الأساسية.");
+        let names = note::PLACES.map(|p| p.0);
+        let full = row.w;
+        row = Rect { x: row.x, w: (c.w * 0.72).max(full), y: row.y - 1.0, h: 42.0 };
+        if let Some(i) = self.choice(id("note-place", 0), row, &names, Some(cfg.note_place as usize)) {
+            self.set("note_place", i);
         }
     }
 
@@ -1012,7 +1202,7 @@ impl Ui {
             }
             return self.send("refresh");
         }
-        if mine && self.button(id("drop-sound", i), row.left(34.0), Some(TRASH), "", Look::Quiet) && recycle(&chime::file(name)) {
+        if mine && self.button(id("drop-sound", i), row.left(34.0), Some(TRASH), "", Look::Quiet) && recycle(&[chime::file(name)]) {
             uses.iter().filter(|s| *s.2 == name).for_each(|s| self.set(s.0, chime::SOFT));
             self.send("refresh");
         }

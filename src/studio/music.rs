@@ -15,7 +15,7 @@ pub struct Song {
     pub artist: String,
     pub playing: bool,
     /// In seconds; the length is 0 while it is not known.
-    at: f64,
+    pub at: f64,
     pub length: f64,
     seen: Instant,
     pub cover: Option<Arc<Pixels>>,
@@ -27,6 +27,15 @@ impl Song {
     /// Stands in for a song while there is none.
     pub fn none(title: String, artist: String) -> Song {
         Song { title, artist, playing: false, at: 64.0, length: 180.0, seen: Instant::now(), cover: None, tint: [0.2, 0.42, 0.36] }
+    }
+
+    pub fn new(title: &str, artist: &str, playing: bool, (at, length): (f64, f64), cover: Option<Arc<Pixels>>, tint: [f32; 3]) -> Song {
+        Song { title: title.into(), artist: artist.into(), playing, at, length, seen: Instant::now(), cover, tint }
+    }
+
+    /// The same song after this many seconds, whatever the clock says.
+    pub fn later(&self, seconds: f64) -> Song {
+        Song { at: self.at() + if self.playing { seconds } else { 0.0 }, seen: Instant::now(), ..self.clone() }
     }
 
     /// How far it has played by now.

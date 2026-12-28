@@ -12,12 +12,13 @@ So I built it in Rust, and all of it is about performance. Most updates will be 
 |---|---|
 | **Instant replay** | Always keeps the last 30 seconds to 10 minutes of every screen. Something great happened? Press F10 and it is saved. |
 | **Every screen its own file** | With its own key, up to 120 frames per second. H.264, HEVC or AV1, encoded by the graphics card. |
-| **Every sound its own track** | Game, call, music, browser and microphone apart. Drag a program to the group you want. |
-| **Studio** | Camera, moving texts, pictures, keys and mouse, a 3D character of your own (GLB or VRM) and the song Spotify plays. Only in the recording, not in your way. |
+| **Every sound its own track** | Game, call, music, browser and microphone apart. Drag a program to the group you want. Programs you keep quiet are raised, so they are heard in the clip. |
+| **Studio** | Camera, moving texts, pictures, keys and mouse, a 3D character of your own (GLB or VRM) and the song Spotify plays. Windows and whole screens too. Drag, resize, turn and snap, and copy one screen's setup to another. Only in the recording, not in your way. |
 | **Hidden programs** | A dark box covers the programs you choose, in every recording. |
-| **Editor** | Cut, add text, set the volume of every track and clean the noise from your voice, all with the usual shortcuts. |
+| **Player** | Click a clip and it plays right there, also full screen. Select several to copy or delete them together. |
+| **Editor** | Cut, add text, move what the studio added, set the volume of every track and clean the noise from your voice, all with the usual shortcuts. |
 | **Made to share** | One button makes a clip small enough for Discord and copies it, so you only press Ctrl+V. Another one exports it vertically for TikTok and Shorts. |
-| **Alerts** | A trophy and a sound when a clip is saved. Use your own sounds if you like. |
+| **Alerts** | Five looks and six places on the screen, with a sound when a clip is saved. Use your own sounds if you like. |
 | **Games** | Clips carry the name of the game, and you can filter by it. Replay can also start by itself when you open a game and rest when you close it. |
 
 **How light is it?** Keeping two 1440p screens with four groups of sounds and a microphone took about 1.3% of the processor and 0.5% of the graphics card's 3D part, besides its video encoder, and about 390 MB of memory (Core i5-12400, RTX 3070).
@@ -42,12 +43,13 @@ Arabic and English. Written in Rust, with no web technology inside.
 |---|---|
 | **آخر الدقايق** | يحفظ آخر 30 ثانية لين 10 دقايق من كل شاشة طول الوقت. صار شي حلو؟ اضغط F10 وينحفظ. |
 | **كل شاشة بملف** | ولها زرها، ولين 120 إطار بالثانية. الترميز H.264 أو HEVC أو AV1، ويسويه كرت الشاشة. |
-| **كل صوت بمسار** | اللعبة والمكالمة والموسيقى والمتصفح والمايك، كل واحد لحاله. |
-| **الاستديو** | كاميرا، نصوص تتحرك، صور، كيبورد وماوس، شخصيتك الـ3D، وأغنية Spotify. تطلع بالتسجيل بس. |
+| **كل صوت بمسار** | اللعبة والمكالمة والموسيقى والمتصفح والمايك، كل واحد لحاله. والبرنامج اللي صوته واطي عندك ينرفع بالمقطع. |
+| **الاستديو** | كاميرا، نصوص تتحرك، صور، كيبورد وماوس، شخصيتك الـ3D، أغنية Spotify، ونافذة برنامج أو شاشة كاملة. وتنسخ ترتيب شاشة لشاشة ثانية. تطلع بالتسجيل بس. |
 | **إخفاء البرامج** | تختار برنامج، ويتغطى مكانه بكل التسجيلات. |
-| **المحرر** | قص، نصوص، صوت كل مسار لحاله، وتنقية المايك من الإزعاج. |
+| **المشغّل** | اضغط المقطع ويشتغل بنفس البرنامج، وبملء الشاشة إذا تبي. وتحدد كذا مقطع وتنسخها أو تحذفها سوا. |
+| **المحرر** | قص، نصوص، تحريك أشياء الاستديو، صوت كل مسار لحاله، وتنقية المايك من الإزعاج. |
 | **جاهز للمشاركة** | زر يصغّر المقطع لحد ديسكورد وينسخه، وأنت تضغط Ctrl+V بس. وزر يصدّره بالطول لتيك توك وشورتس. |
-| **التنبيهات** | كاس وصوت إذا انحفظ مقطع، وتقدر تحط أصواتك. |
+| **التنبيهات** | خمس أشكال وست أماكن، ومعها صوت إذا انحفظ مقطع. وتقدر تحط أصواتك. |
 | **الألعاب** | المقطع ينحفظ باسم اللعبة، وتقدر تعرض مقاطع لعبة وحدة. وتضيف ألعابك، ويشتغل الحفظ إذا فتحتها ويرتاح إذا سكرتها. |
 
 **كم ياخذ من الجهاز؟** وهو يحفظ شاشتين 1440p مع أربع مجموعات أصوات ومايك: حوالي 1.3% من المعالج، و0.5% من كرت الشاشة (3D) غير جزء ترميز الفيديو، و390 ميجا رام. القياس على Core i5-12400 وRTX 3070.
@@ -78,11 +80,15 @@ Arabic and English. Written in Rust, with no web technology inside.
 
 كل صوت بمسار لحاله داخل الملف: مسار فيه الكل، ومسار لكل مجموعة برامج، ومسار للمايك. من صفحة «الأصوات» تسحب أي برنامج للمجموعة اللي تبيها، وتضيف مجموعات (لين 6) وتسميها. البرامج اللي تعيد تشغيل صوت غيرها، مثل المكسرات، تنترك برا عشان ما يتكرر الصوت.
 
+«وازن الأصوات» شغال من البداية: إذا كنت مخلي Spotify أو اللعبة واطي داخل البرنامج نفسه، ينرفع بالمقطع لين ينسمع مع صوتك. ما يغيّر اللي تسمعه أنت.
+
 ## الاستديو
 
 ![الاستديو: نص وشخصية وكيبورد فوق الشاشة](docs/ar-studio.webp)
 
-لكل شاشة أشياء تطلع فوقها بالتسجيل بس: كاميرا، نص (ثابت أو متحرك)، صورة، كيبورد وماوس يبينون وش تضغط، وشخصية 3D، وأغنية Spotify. تسحبها لمكانها وتغير حجمها.
+لكل شاشة أشياء تطلع فوقها بالتسجيل بس: كاميرا، نص (ثابت أو متحرك)، صورة، كيبورد وماوس يبينون وش تضغط، وشخصية 3D، وأغنية Spotify، وساعة، وتغبيش، ونافذة برنامج أو شاشة كاملة. تسحبها، وتغير حجمها من الأطراف، وتلفّها، وتلزق على الحدود لحالها. وتنسخ كل ترتيب الشاشة لشاشة ثانية بزر.
+
+- **منفصلة عن الفيديو**: إذا شغّلت هذا الخيار، تنحفظ الأشياء جنب الفيديو، وتحركها أو تحذفها بعدين من المحرر (زر E). ما تطلع للي ترسل له إلا بعد التصدير.
 
 - **شخصيتك من ملف**: اختر «ملفك» وافتح ملف GLB أو VRM، مثل اللي يطلع من VRoid Studio أو Blender أو كيت جاهز. إذا فيها رأس تطالع الماوس، وإذا فيها فم تتكلم مع المايك، وإذا فيها حركات تختار منها. الملفات المضغوطة بـDraco ما تنفتح، صدّرها بدون ضغط.
 - **أغنية Spotify**: الغلاف والاسم والوقت، بثلاث أشكال (بطاقة، شريط، غلاف). ما تحتاج تسجيل دخول، وما تطلع بالتسجيل إلا والأغنية شغالة.
@@ -95,7 +101,7 @@ Arabic and English. Written in Rust, with no web technology inside.
 
 ## التنبيه
 
-إذا انحفظ مقطع يطلع إشعار بكاس فوق يمين الشاشة ومعه صوت. كله من الإعدادات > التنبيهات: تجرّبه، وتختار صوت لكل شي (انحفظ مقطع، البداية، النهاية)، وترفع أصواتك وتغير أساميها أو تحذفها. أصواتك تنحفظ في مجلد `sounds` جنب البرنامج، أول 10 ثواني من كل ملف. الصوتين «تروفي» و«هادي» مولّدين بالكود في `src/chime.rs`.
+إذا انحفظ مقطع يطلع إشعار ومعه صوت. كله من الإعدادات > التنبيهات: تختار شكله (كأس، كبسولة، بطاقة، شريط، صغير) ومكانه، وتجرّبه، وتختار صوت لكل شي (انحفظ مقطع، البداية، النهاية)، وترفع أصواتك وتغير أساميها أو تحذفها. أصواتك تنحفظ في مجلد `sounds` جنب البرنامج، أول 10 ثواني من كل ملف. الصوتين «تروفي» و«هادي» مولّدين بالكود في `src/chime.rs`.
 
 ## الترميز
 
@@ -175,7 +181,7 @@ examples/        أدوات لقياس الأداء والتزامن
 
 <div dir="rtl">
 
-رقم النسخة في `Cargo.toml` تحت `[workspace.package]`. لنشر نسخة: ابنِها، وسوّ Release في GitHub برقمها (مثل `v1.6.0`) وارفع معه `dist\RecorderSetup.exe` بنفس الاسم. البرنامج عند الناس يلقاها لحاله.
+رقم النسخة في `Cargo.toml` تحت `[workspace.package]`. لنشر نسخة: ابنِها، وسوّ Release في GitHub برقمها (مثل `v1.7.0`) وارفع معه `dist\RecorderSetup.exe` بنفس الاسم. البرنامج عند الناس يلقاها لحاله.
 
 التثبيت من سطر الأوامر: `RecorderSetup.exe --silent --dir D:\Recorder --clips E:\REC`، ومعه `--no-desktop` إذا ما تبي أيقونة على سطح المكتب، و`--no-autostart` إذا ما تبيه يشتغل مع الجهاز.
 

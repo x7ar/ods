@@ -188,6 +188,17 @@ impl Ui {
                 u.carry = None;
             }
             col.top(6.0);
+            let card = col.top(74.0);
+            u.card(card);
+            let mut row = card.pad(20.0, 0.0);
+            let on = u.state.cfg.even;
+            if u.toggle(id("even", 0), row.left(46.0), on) {
+                u.set("even", if on { "no" } else { "yes" });
+            }
+            let mut words = row.middle(row.w, 48.0);
+            u.label(words.top(26.0), "وازن الأصوات", HEAD, th.text);
+            u.label(words, "البرنامج اللي صوته واطي عندك ينسمع بالمقطع زين. ما يغيّر اللي تسمعه أنت.", SMALL, th.muted);
+            col.top(gap);
             u.microphone(col);
         });
         self.carried();

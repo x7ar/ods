@@ -4,9 +4,13 @@ use crate::editor::export::{self, Job, PEAKS};
 use crate::editor::player::{Player, Sound};
 use crate::lang::tr;
 use crate::record::mp4::Info;
+use crate::studio::paint::Painter;
+use crate::studio::tape::Tape;
+use crate::studio::{self, Kind as Sort, Layer};
 use crate::ui::gfx::*;
 use crate::ui::pages::{CROSS, FOLDER, PLAY, TRASH};
 use crate::ui::pictures::{Pixels, halo};
+use crate::ui::studio::{face, title};
 use crate::ui::*;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -35,6 +39,9 @@ const CHAT: char = '\u{e8bd}';
 /// The small print that names a key.
 const KEYS: Font = font(11.5).bold();
 const ZOOM: char = '\u{e71e}';
+const LAYERS: char = '\u{e81e}';
+/// More than anybody arranges, and few enough to draw for every picture.
+const MOST_LAYERS: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Part {
@@ -70,6 +77,10 @@ struct Edit {
     tracks: Vec<Track>,
     /// Only an upright part of the picture is exported: where it is, from 0 (left) to 1.
     tall: Option<f32>,
+    /// What was arranged in the studio when this was recorded, changed here without changing it there.
+    // shortcut: they are there from the first to the last second; give them times like texts if that
+    // is not enough.
+    layers: Vec<Layer>,
 }
 
 impl Text {
@@ -102,16 +113,17 @@ impl Text {
 }
 
 impl Edit {
-    fn fresh(info: &Info, tracks: usize) -> Edit {
+    fn fresh(info: &Info, tracks: usize, layers: Vec<Layer>) -> Edit {
         let track = Track { volume: 1.0, mute: false, clean: false };
-        Edit { parts: vec![Part { a: 0.0, b: info.seconds, off: false }], texts: vec![], tracks: vec![track; tracks], tall: None }
+        let parts = vec![Part { a: 0.0, b: info.seconds, off: false }];
+        Edit { parts, texts: vec![], tracks: vec![track; tracks], tall: None, layers }
     }
 
     fn write(&self) -> String {
         let parts: Vec<_> = self.parts.iter().map(|p| json!([p.a, p.b, p.off])).collect();
         let texts: Vec<_> = self.texts.iter().map(|t| json!([t.text, t.x, t.y, t.size, t.ink, t.back, t.a, t.b])).collect();
         let tracks: Vec<_> = self.tracks.iter().map(|t| json!([t.volume, t.mute, t.clean])).collect();
-        json!({ "parts": parts, "texts": texts, "tracks": tracks, "tall": self.tall }).to_string()
+        json!({ "parts": parts, "texts": texts, "tracks": tracks, "tall": self.tall, "layers": studio::write(&self.layers) }).to_string()
     }
 
     /// Reads a stored edit, if it fits a recording like this one.
@@ -131,6 +143,11 @@ impl Edit {
             texts: v["texts"].as_array()?.iter().map(text).collect::<Option<_>>()?,
             tracks: v["tracks"].as_array()?.iter().map(track).collect::<Option<_>>()?,
             tall: n(&v["tall"]).map(|x| x.clamp(0.0, 1.0) as f32),
+            // Edits from before 1.7 say nothing about them.
+            layers: match v["layers"].as_str() {
+                Some(l) => studio::read(l)?.into_iter().filter(Layer::apart).take(MOST_LAYERS).collect(),
+                None => fresh.layers.clone(),
+            },
         };
         let whole =
             |p: &[Part]| p.first().is_some_and(|f| f.a == 0.0) && p.windows(2).all(|w| w[0].b == w[1].a) && p.iter().all(|p| p.b > p.a);
@@ -140,6 +157,11 @@ impl Edit {
     }
 
     /// Kept stretches of the recording, with neighbours joined.
+    /// What was last done to this clip.
+    fn load(name: &str, fresh: &Edit) -> Edit {
+        std::fs::read_to_string(notes_file(name)).ok().and_then(|t| Edit::read(&t, fresh)).unwrap_or(fresh.clone())
+    }
+
     fn kept(&self) -> Vec<(f64, f64)> {
         let mut out: Vec<(f64, f64)> = vec![];
         for p in self.parts.iter().filter(|p| !p.off) {
@@ -247,6 +269,11 @@ pub struct Editor {
     redo: Vec<Edit>,
     part: Option<usize>,
     text: Option<usize>,
+    layer: Option<usize>,
+    /// The list of layers is open.
+    panel: bool,
+    tape: Arc<Tape>,
+    painter: Option<Painter>,
     zoom: f32,
     /// The time at the left end of the strip.
     left: f64,
@@ -261,6 +288,14 @@ pub struct Editor {
     closer: f32,
     /// While this exists somebody needs the pictures for the film.
     open: Arc<()>,
+}
+
+/// The layers of a clip as they were last arranged.
+pub fn arranged(name: &str, info: &Info, tape: &Tape) -> Vec<Layer> {
+    if tape.layers.is_empty() {
+        return vec![];
+    }
+    Edit::load(name, &Edit::fresh(info, track_names(&info.sounds).len(), tape.layers.clone())).layers
 }
 
 /// Where the edit of a recording is kept until the recording is deleted.
@@ -367,7 +402,7 @@ impl Editor {
     fn restore(&mut self, edit: Edit) {
         let old = std::mem::replace(&mut self.saved, edit.clone());
         self.edit = edit;
-        (self.part, self.text) = (None, None);
+        (self.part, self.text, self.layer) = (None, None, None);
         self.apply(&old);
         self.store();
     }
@@ -417,8 +452,9 @@ impl Ui {
                 });
             });
         }
-        let fresh = Edit::fresh(&info, tracks);
-        let edit = std::fs::read_to_string(notes_file(name)).ok().and_then(|t| Edit::read(&t, &fresh)).unwrap_or(fresh.clone());
+        let tape = Tape::load(&file).unwrap_or_default();
+        let fresh = Edit::fresh(&info, tracks, tape.layers.clone());
+        let edit = Edit::load(name, &fresh);
         let seconds = info.seconds;
         let mut e = Editor {
             name: name.into(),
@@ -435,6 +471,10 @@ impl Ui {
             redo: vec![],
             part: None,
             text: None,
+            layer: None,
+            panel: false,
+            tape,
+            painter: Painter::new(&self.s.device, &self.s.context).ok(),
             zoom: 0.0,
             left: 0.0,
             peaks: vec![vec![]; tracks],
@@ -492,7 +532,8 @@ impl Ui {
         e.export = Export::No;
         match result {
             Ok(name) => {
-                let copied = small && copy_file(&e.file.with_file_name(&name)).inspect_err(|e| crate::log(&format!("copy: {e}"))).is_ok();
+                let copied =
+                    small && copy_files(&[e.file.with_file_name(&name)]).inspect_err(|e| crate::log(&format!("copy: {e}"))).is_ok();
                 e.export = Export::Done(name, copied);
             }
             Err(Some(error)) => self.toast(say!("ما كمل التصدير: {error}", "The export did not finish: {error}")),
@@ -539,6 +580,9 @@ impl Ui {
         if let Some(i) = e.text.take() {
             self.forget_typing();
             e.edit.texts.remove(i);
+        } else if let Some(i) = e.layer.take() {
+            self.forget_typing();
+            e.edit.layers.remove(i);
         } else if let Some(p) = e.part.and_then(|p| e.edit.parts.get_mut(p)) {
             p.off = !p.off;
         } else {
@@ -551,7 +595,7 @@ impl Ui {
         let a = e.player.time().clamp(0.0, (e.info.seconds - 0.5).max(0.0));
         e.player.pause();
         e.edit.texts.push(Text::new(a, (a + 4.0).min(e.info.seconds)));
-        (e.part, e.text) = (None, Some(e.edit.texts.len() - 1));
+        (e.part, e.text, e.layer) = (None, Some(e.edit.texts.len() - 1), None);
         self.type_now = true;
         e.commit();
     }
@@ -590,6 +634,7 @@ impl Ui {
             [r.w, r.h, r.x, r.y].map(|v| v as u32 / 2 * 2)
         });
         let texts: Vec<_> = edit.texts.iter().filter(|t| !t.text.trim().is_empty()).cloned().collect();
+        let layers: Vec<Layer> = edit.layers.iter().filter(|l| l.on).cloned().collect();
         e.player.pause();
         e.export = Export::Running(0.0);
         export::export(Job {
@@ -599,9 +644,11 @@ impl Ui {
             size: if crop.is_some() { (1080, 1920) } else { (e.info.width, e.info.height) },
             crop,
             small,
-            untouched: crop.is_none() && texts.is_empty() && edit.parts.iter().all(|p| !p.off),
+            untouched: crop.is_none() && texts.is_empty() && layers.is_empty() && edit.parts.iter().all(|p| !p.off),
             parts,
             texts,
+            layers,
+            tape: e.tape.clone(),
             first: e.first,
             tracks: edit.tracks.iter().map(|t| (if t.mute { 0.0 } else { t.volume }, t.clean)).collect(),
         });
@@ -628,6 +675,7 @@ impl Ui {
             (VK_W | VK_O, ..) => self.trim_here(e, false),
             (VK_DELETE | VK_BACK, ..) => self.remove(e),
             (VK_T, ..) => self.add_text(e),
+            (VK_E, ..) => self.open_panel(e),
             (VK_V, ..) => self.turn(e),
             (VK_M, ..) => {
                 // Everything, or everything on again.
@@ -644,6 +692,8 @@ impl Ui {
             (VK_OEM_PLUS | VK_ADD, ..) => e.closer = 0.12,
             (VK_OEM_MINUS | VK_SUBTRACT, ..) => e.closer = -0.12,
             (VK_ESCAPE, ..) if e.text.is_some() => e.text = None,
+            (VK_ESCAPE, ..) if e.layer.is_some() => e.layer = None,
+            (VK_ESCAPE, ..) if e.panel => e.panel = false,
             _ => return,
         }
         self.input.key = None;
@@ -662,6 +712,9 @@ impl Ui {
         if e.text.is_some_and(|i| i >= e.edit.texts.len()) {
             e.text = None;
         }
+        if e.layer.is_some_and(|i| i >= e.edit.layers.len()) {
+            e.layer = None;
+        }
         let mut page = all;
         // As much room for the sounds as they need, but the picture keeps most of the window.
         let count = e.edit.tracks.len();
@@ -671,21 +724,26 @@ impl Ui {
         let strip = page.bottom(fixed + count as f32 * lane);
         let tools = page.bottom(78.0);
         let mut room = page.pad(20.0, 0.0);
-        let side = e.text.is_some().then(|| room.right(300.0));
+        let side = (e.text.is_some() || e.layer.is_some() || e.panel).then(|| room.right(320.0));
         let room = room.pad(0.0, 6.0);
         self.plain(|u| u.stage(&mut e, room));
-        if let Some(side) = side {
-            self.text_side(&mut e, side);
+        match side {
+            Some(side) if e.text.is_some() => self.text_side(&mut e, side),
+            Some(side) => self.layers_side(&mut e, side),
+            None => {}
         }
         self.tools(&mut e, tools);
         self.strip(&mut e, strip, lane);
         let leave = self.editor_bar(&mut e, bar);
         self.blocked = false;
-        self.export_box(&mut e, self.s.size());
+        let made = self.export_box(&mut e, self.s.size());
 
         if e.player.playing() {
             // Between video frames the clock and the strip still move.
             unsafe { SetTimer(Some(self.hwnd), 3, 33, None) };
+        } else if e.edit.layers.iter().any(|l| l.on) {
+            // A figure or a moving picture may still be opening its file.
+            unsafe { SetTimer(Some(self.hwnd), 3, 500, None) };
         }
         if leave {
             e.commit();
@@ -694,6 +752,9 @@ impl Ui {
             return self.go(Page::Clips);
         }
         self.editor = Some(e);
+        if let Some(name) = made {
+            self.watch(&name);
+        }
     }
 
     /// The strip at the top. True if the user wants to go back.
@@ -737,7 +798,7 @@ impl Ui {
         let label = "رجّع الأصل";
         if e.saved != e.fresh && bar.w > self.fit(false, label) {
             if self.button(id("reset", 0), bar.left(self.fit(false, label)), None, label, Look::Quiet) {
-                (e.part, e.text) = (None, None);
+                (e.part, e.text, e.layer) = (None, None, None);
                 e.edit = e.fresh.clone();
                 e.commit();
             }
@@ -812,7 +873,7 @@ impl Ui {
         }
         let h = self.hit(id("picture", 0), view);
         if h.clicked {
-            if e.text.take().is_none() {
+            if e.text.take().is_none() && e.layer.take().is_none() {
                 self.play(e);
             }
             e.commit();
@@ -837,13 +898,14 @@ impl Ui {
                 e.edit.tall = Some((e.grab.a as f32 + moved / (whole.w - view.w).max(1.0)).clamp(0.0, 1.0));
             }
             // Not moved: a click, as anywhere else on the picture.
-            if h.clicked && e.edit.tall == Some(e.grab.a as f32) && e.text.take().is_none() {
+            if h.clicked && e.edit.tall == Some(e.grab.a as f32) && e.text.take().is_none() && e.layer.take().is_none() {
                 self.play(e);
             }
             if h.held && self.input.released {
                 e.commit();
             }
         }
+        self.stage_layers(e, view, t);
         for i in 0..e.edit.texts.len() {
             if t < e.edit.texts[i].a || t >= e.edit.texts[i].b {
                 continue;
@@ -855,7 +917,7 @@ impl Ui {
             }
             if h.held && self.input.pressed {
                 e.player.pause();
-                (e.text, e.part) = (Some(i), None);
+                (e.text, e.part, e.layer) = (Some(i), None, None);
                 self.type_now = self.input.double;
                 e.grab = Grab { x: self.input.x, y: self.input.y, a: e.edit.texts[i].x as f64, b: e.edit.texts[i].y as f64 };
             } else if h.held {
@@ -871,6 +933,138 @@ impl Ui {
             }
         }
         self.g().unclip();
+    }
+
+    fn stage_layers(&mut self, e: &mut Editor, view: Rect, t: f64) {
+        let shown: Vec<usize> = (0..e.edit.layers.len()).filter(|i| e.edit.layers[*i].on).collect();
+        let Some(painter) = e.painter.as_mut().filter(|_| !shown.is_empty()) else { return };
+        painter.tape = Some((e.tape.clone(), t));
+        self.g().clip(view);
+        let boxes = painter.draw(view, &shown.iter().map(|i| &e.edit.layers[*i]).collect::<Vec<_>>());
+        self.g().unclip();
+        let boxes: Vec<(usize, Rect)> = shown.into_iter().zip(boxes).collect();
+        let playing = e.player.playing();
+        let mut chosen = if playing { None } else { e.layer };
+        let done = self.arrange(view, &mut e.edit.layers, &boxes, &mut chosen);
+        if chosen.is_some() {
+            if playing {
+                e.player.pause();
+            }
+            if chosen != e.layer {
+                (e.layer, e.text, e.part) = (chosen, None, None);
+            }
+        }
+        if done {
+            e.commit();
+        }
+    }
+
+    fn open_panel(&mut self, e: &mut Editor) {
+        e.panel = !(e.panel || e.layer.is_some()) || e.text.is_some();
+        (e.text, e.layer) = (None, None);
+        self.again = true;
+    }
+
+    /// The user has picked a file for the chosen layer of the editor, or for a new one.
+    pub fn picture_in_editor(&mut self, kind: Sort, file: String) {
+        let Some(mut e) = self.editor.take() else { return };
+        if e.layer.is_none_or(|i| e.edit.layers.get(i).is_none_or(|l| l.kind != kind)) {
+            e.edit.layers.push(Layer { x: 0.5, y: 0.5, size: 0.3, ..Layer::new(1, kind, "") });
+            e.layer = Some(e.edit.layers.len() - 1);
+        }
+        if let Some(l) = e.layer.and_then(|i| e.edit.layers.get_mut(i)) {
+            l.take(file);
+        }
+        e.commit();
+        self.editor = Some(e);
+    }
+
+    /// The layers of this clip, or the settings of the one that is chosen.
+    fn layers_side(&mut self, e: &mut Editor, mut side: Rect) {
+        let th = self.th;
+        side.left(20.0);
+        let view = side.pad(0.0, 6.0);
+        let key = id("layers-side", 0);
+        let mut c = self.begin_scroll(key, view);
+        let mut head = c.top(40.0);
+        if let Some(i) = e.layer {
+            let old = e.edit.layers[i].clone();
+            if self.button(id("layers-back", 0), head.left(34.0).middle(34.0, 34.0), Some(CROSS), "", Look::Quiet) {
+                e.layer = None;
+            }
+            if self.button(id("layers-drop", 0), head.left(34.0).middle(34.0, 34.0), Some(TRASH), "", Look::Quiet) {
+                e.layer = Some(i);
+                self.remove(e);
+            }
+            let (icon, name) = face(old.kind);
+            self.g().icon(head.right(24.0), icon, 17.0, th.text);
+            head.right(8.0);
+            self.plain(|u| u.label(head, &title(&old, name), HEAD, th.text));
+            if e.layer == Some(i)
+                && let Some((l, done)) = self.layer_card(&mut c, i, &old, Some(view.y))
+            {
+                e.edit.layers[i] = l;
+                self.again = true;
+                if done {
+                    e.commit();
+                }
+            }
+            return self.end_scroll(key, view, c.y);
+        }
+        if self.button(id("layers-back", 0), head.left(34.0).middle(34.0, 34.0), Some(CROSS), "", Look::Quiet) {
+            e.panel = false;
+        }
+        self.label(head, "أشياء الاستديو", HEAD, th.text);
+        if e.tape.layers.is_empty() {
+            let note = "هذا المقطع ما معه أشياء منفصلة. من صفحة الاستديو اختر \"منفصلة\"، والمقاطع الجاية تقدر تعدلها هنا.";
+            self.g().text(c.top(92.0), note, font(13.0).wrap(), Side::Right, th.muted);
+        } else {
+            self.g().text(c.top(50.0), "اللي تغيره هنا لهذا المقطع بس، والاستديو يبقى مثل ما هو.", font(13.0).wrap(), Side::Right, th.muted);
+        }
+        let mut change = None;
+        for i in (0..e.edit.layers.len()).rev() {
+            let l = e.edit.layers[i].clone();
+            let row = c.top(42.0).pad(0.0, 2.0);
+            let h = self.hit(id("clip-layer", i), row);
+            self.g().fill(row, 10.0, if h.hover { th.line } else { th.panel });
+            let mut line = row.pad(10.0, 0.0);
+            let (icon, name) = face(l.kind);
+            let ink = if l.on { th.text } else { th.muted };
+            self.g().icon(line.right(20.0), icon, 16.0, ink);
+            line.right(10.0);
+            if self.toggle(id("clip-layer-on", i), line.left(46.0), l.on) {
+                change = Some(i);
+            }
+            line.left(6.0);
+            self.plain(|u| u.label(line, &title(&l, name), font(14.0).bold(), ink));
+            if h.clicked && change.is_none() {
+                (e.layer, e.part) = (Some(i), None);
+            }
+        }
+        if let Some(i) = change {
+            e.edit.layers[i].on ^= true;
+            e.commit();
+        }
+        c.top(8.0);
+        let mut row = c.top(42.0);
+        let half = (row.w - 8.0) / 2.0;
+        let room = e.edit.layers.len() < MOST_LAYERS;
+        for (k, kind) in [Sort::Image, Sort::Shape].into_iter().enumerate() {
+            let (icon, name) = face(kind);
+            let b = row.right(half);
+            row.right(8.0);
+            if !self.tool(id("clip-add", k), b, icon, name, "", room) {
+                continue;
+            }
+            if kind == Sort::Image {
+                self.send("picture");
+            } else {
+                e.edit.layers.push(Layer::new(1, kind, ""));
+                (e.layer, e.part) = (Some(e.edit.layers.len() - 1), None);
+                e.commit();
+            }
+        }
+        self.end_scroll(key, view, c.y + 6.0);
     }
 
     fn text_side(&mut self, e: &mut Editor, mut side: Rect) {
@@ -943,17 +1137,24 @@ impl Ui {
         let mut row = r.pad(20.0, 11.0);
         let part = e.part.and_then(|p| e.edit.parts.get(p)).copied();
         let remove = if part.is_some_and(|p| p.off) { "رجّعه" } else { "احذف" };
-        let actions =
-            [(CUT, "قص", "C"), (FROM, "ابدأ هنا", "Q"), (UNTIL, "وقّف هنا", "W"), (TRASH, remove, "Delete"), (LETTERS, "أضف نص", "T")];
+        let actions = [
+            (CUT, "قص", "C"),
+            (FROM, "ابدأ هنا", "Q"),
+            (UNTIL, "وقّف هنا", "W"),
+            (TRASH, remove, "Delete"),
+            (LETTERS, "أضف نص", "T"),
+            (LAYERS, "الأشياء", "E"),
+        ];
         for (k, (icon, name, key)) in actions.into_iter().enumerate() {
             let b = row.right(self.fit(true, name) - 16.0);
             row.right(6.0);
-            if self.tool(id("tool", k), b, icon, name, key, k != 3 || part.is_some() || e.text.is_some()) {
+            if self.tool(id("tool", k), b, icon, name, key, k != 3 || part.is_some() || e.text.is_some() || e.layer.is_some()) {
                 match k {
                     0 => self.split_here(e),
                     1 | 2 => self.trim_here(e, k == 1),
                     3 => self.remove(e),
-                    _ => self.add_text(e),
+                    4 => self.add_text(e),
+                    _ => self.open_panel(e),
                 }
             }
         }
@@ -1099,7 +1300,7 @@ impl Ui {
         }
         if let Some(i) = pressed {
             if self.input.pressed {
-                (e.part, e.text) = (Some(i), None);
+                (e.part, e.text, e.layer) = (Some(i), None, None);
             }
             e.seek(t_at(self.input.x));
         }
@@ -1135,7 +1336,7 @@ impl Ui {
                     self.cursor = IDC_SIZEWE;
                 }
                 if h.held && self.input.pressed {
-                    (e.part, e.text) = (None, None);
+                    (e.part, e.text, e.layer) = (None, None, None);
                     e.player.pause();
                     e.grab = Grab { x: self.input.x, a: t, ..Grab::default() };
                 } else if h.held && self.input.x != e.grab.x {
@@ -1165,7 +1366,7 @@ impl Ui {
                         self.cursor = if k == 0 { IDC_SIZEALL } else { IDC_SIZEWE };
                     }
                     if h.held && self.input.pressed {
-                        (e.text, e.part) = (Some(i), None);
+                        (e.text, e.part, e.layer) = (Some(i), None, None);
                         e.grab = Grab { x: self.input.x, a: e.edit.texts[i].a, b: e.edit.texts[i].b, ..Grab::default() };
                     } else if h.held {
                         let (g, d, t) = (e.grab, seconds(self.input.x - e.grab.x), &mut e.edit.texts[i]);
@@ -1280,10 +1481,11 @@ impl Ui {
         }
     }
 
-    fn export_box(&mut self, e: &mut Editor, all: Rect) {
+    /// Says how the export goes. Returns the finished video if the user wants to see it.
+    fn export_box(&mut self, e: &mut Editor, all: Rect) -> Option<String> {
         let th = self.th;
         if let Export::No = e.export {
-            return;
+            return None;
         }
         self.g().fill(all, 0.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.66 });
         let card = all.middle(480.0, 200.0);
@@ -1297,7 +1499,8 @@ impl Ui {
                 self.label(c.top(30.0), text, SMALL, th.muted);
                 let mut row = c.bottom(44.0);
                 if self.button(id("done", 0), row.right(130.0), Some(PLAY), "شغّله", Look::Accent) {
-                    self.send(format!("open {name}"));
+                    e.export = Export::No;
+                    return Some(name);
                 }
                 row.right(8.0);
                 if self.button(id("done", 1), row.right(140.0), Some(FOLDER), "وين الملف", Look::Plain) {
@@ -1326,6 +1529,7 @@ impl Ui {
             }
             Export::No => {}
         }
+        None
     }
 }
 
@@ -1353,7 +1557,7 @@ mod tests {
 
     #[test]
     fn ends_move_both_ways() {
-        let fresh = Edit::fresh(&Info { seconds: 10.0, ..Info::default() }, 1);
+        let fresh = Edit::fresh(&Info { seconds: 10.0, ..Info::default() }, 1, vec![]);
         let mut e = fresh.clone();
         assert_eq!((e.end_at(3.0, true), e.end_at(8.0, false)), (3.0, 8.0));
         assert_eq!((e.kept(), e.parts.len()), (vec![(3.0, 8.0)], 3));
@@ -1371,7 +1575,7 @@ mod tests {
 
     #[test]
     fn cuts_and_keeps() {
-        let fresh = Edit::fresh(&Info { seconds: 10.0, ..Info::default() }, 1);
+        let fresh = Edit::fresh(&Info { seconds: 10.0, ..Info::default() }, 1, vec![]);
         let mut e = fresh.clone();
         assert!(e.split(4.0) && e.split(6.0) && !e.split(4.03));
         assert_eq!(e.kept(), [(0.0, 10.0)]);
@@ -1382,12 +1586,18 @@ mod tests {
         e.texts.push(Text::new(1.0, 3.0));
         e.tall = Some(0.25);
         assert_eq!(Edit::read(&e.write(), &fresh).as_ref(), Some(&e));
+        // The layers of an edit are its own; an older one takes those of the clip.
+        e.layers = vec![Layer::new(1, Sort::Shape, ""), Layer::new(1, Sort::Text, "a \"b\"")];
+        assert_eq!(Edit::read(&e.write(), &fresh).as_ref(), Some(&e));
+        let bare = e.write().replace("\"layers\"", "\"x\"");
+        let with = Edit { layers: vec![Layer::new(1, Sort::Clock, "")], ..fresh.clone() };
+        assert_eq!(Edit::read(&bare, &with).map(|e| e.layers), Some(with.layers));
         // Edits from before there were upright ones.
         let old = e.write().replace("\"tall\":0.25,", "");
         assert_eq!(Edit::read(&old, &fresh).map(|e| e.tall), Some(None));
         // Notes about another recording of the same name do not fit.
-        assert!(Edit::read(&e.write(), &Edit::fresh(&Info { seconds: 9.0, ..Info::default() }, 1)).is_none());
-        assert!(Edit::read(&e.write(), &Edit::fresh(&Info { seconds: 10.0, ..Info::default() }, 3)).is_none());
+        assert!(Edit::read(&e.write(), &Edit::fresh(&Info { seconds: 9.0, ..Info::default() }, 1, vec![])).is_none());
+        assert!(Edit::read(&e.write(), &Edit::fresh(&Info { seconds: 10.0, ..Info::default() }, 3, vec![])).is_none());
         assert!(!e.trim(9.5, true));
     }
 }

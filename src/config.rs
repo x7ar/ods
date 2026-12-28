@@ -254,8 +254,12 @@ pub struct Config {
     /// One per screen: starts and stops its recording.
     pub record_keys: Vec<Key>,
     pub route: Route,
+    /// Make quiet programs as loud as the others.
+    pub even: bool,
     /// What is laid over the recorded screens.
     pub layers: Vec<Layer>,
+    /// Keep them beside the recording, so that the editor can still move them.
+    pub layers_apart: bool,
     /// Programs that recordings do not show.
     pub hidden: Vec<String>,
     /// Start with Windows.
@@ -276,6 +280,12 @@ pub struct Config {
     pub skip_version: String,
     /// Show a short note over the game when something is saved.
     pub notes: bool,
+    /// Show one when a recording begins or ends as well.
+    pub notes_record: bool,
+    /// Index into `note::LOOKS`.
+    pub note_look: u32,
+    /// Index into `note::PLACES`.
+    pub note_place: u32,
     /// Shows the microphone and what is recorded in a corner of the main screen.
     pub overlay: bool,
     /// Index into `CORNERS`.
@@ -321,7 +331,9 @@ impl Default for Config {
             hotkeys: vec![Key::f(10), Key::f(9), Key::f(7), Key::f(6)],
             record_keys: [10, 9, 7, 6].map(|n| Key { mods: MOD_CONTROL.0, ..Key::f(n) }).to_vec(),
             route: Route::default(),
+            even: true,
             layers: vec![],
+            layers_apart: false,
             hidden: vec![],
             autostart: true,
             games: vec![],
@@ -333,6 +345,9 @@ impl Default for Config {
             updates: true,
             skip_version: String::new(),
             notes: true,
+            notes_record: false,
+            note_look: 0,
+            note_place: 0,
             overlay: true,
             corner: 0,
             voice_level: 40,
@@ -389,13 +404,18 @@ impl Config {
             ("زر يبدأ تسجيل كل شاشة ويوقفه", "record_keys", keys(&self.record_keys)),
             ("مجموعات الأصوات، وكل مجموعة بمسار لحالها. الأولى تاخذ أي برنامج مو مكتوب", "groups", self.route.groups_text()),
             ("برامج ما ينسجل صوتها", "skip", self.route.skip.join(" / ")),
+            ("يرفع صوت البرامج الواطية بالتسجيل", "even", yes(self.even).into()),
             ("طبقات الاستديو، ترتبها من صفحة الاستديو", "layers", studio::write(&self.layers)),
+            ("yes يخليها منفصلة عن الفيديو، عشان تحركها من المحرر", "layers_apart", yes(self.layers_apart).into()),
             ("برامج ما تظهر بالتسجيل أبد", "hidden", self.hidden.join(" | ")),
             ("يفتح مع ويندوز", "autostart", yes(self.autostart).into()),
             ("الألعاب", "games", self.games.join(" | ")),
             ("أصوات وإشعارات، ومستوى الصوت من 0 إلى 100", "sounds", yes(self.sounds).into()),
             ("", "sound_volume", self.sound_volume.to_string()),
             ("", "notes", yes(self.notes).into()),
+            ("تنبيه لبداية التسجيل ونهايته، وشكل التنبيه (0 إلى 4)، ومكانه (0 إلى 5)", "notes_record", yes(self.notes_record).into()),
+            ("", "note_look", self.note_look.to_string()),
+            ("", "note_place", self.note_place.to_string()),
             ("صوت الحفظ وبداية التسجيل ونهايته: trophy أو soft أو اسم صوت من مجلد sounds", "sound_saved", self.sound_saved.clone()),
             ("", "sound_start", self.sound_start.clone()),
             ("", "sound_stop", self.sound_stop.clone()),
@@ -428,7 +448,7 @@ impl Config {
             let folder = (!c.replay_ram).then(|| c.folder.clone());
             let mic = (c.mic, c.mic_device.clone(), c.mic_mode);
             // Programs change their group on the fly, but the number of tracks is fixed.
-            (c.screen_fps(index), (c.quality, c.codec), c.height, c.cursor, mic, c.route.groups.len(), c.replay_ram, folder)
+            (c.screen_fps(index), (c.quality, c.codec), c.height, c.cursor, mic, c.route.groups.len(), c.replay_ram, folder, c.layers_apart)
         };
         part(self) == part(o)
     }
@@ -484,7 +504,9 @@ impl Config {
             "hotkeys" => self.hotkeys = keys()?,
             "record_keys" => self.record_keys = keys()?,
             "groups" => self.route.groups = Route::read_groups(v).ok_or_else(bad)?,
+            "even" => self.even = yes()?,
             "layers" => self.layers = studio::read(v).ok_or_else(bad)?,
+            "layers_apart" => self.layers_apart = yes()?,
             "hidden" => self.hidden = list(&['|']),
             "skip" => self.route.skip = list(&['/']),
             // Files from before there were groups. The first version separated these with commas.
@@ -498,6 +520,9 @@ impl Config {
             "sounds" => self.sounds = yes()?,
             "sound_volume" => self.sound_volume = number(v, 0, 100)?,
             "notes" => self.notes = yes()?,
+            "notes_record" => self.notes_record = yes()?,
+            "note_look" => self.note_look = number(v, 0, 4)?,
+            "note_place" => self.note_place = number(v, 0, 5)?,
             "sound_saved" => self.sound_saved = v.into(),
             "sound_start" => self.sound_start = v.into(),
             "sound_stop" => self.sound_stop = v.into(),
@@ -564,7 +589,12 @@ mod tests {
             "groups = لعبة: | صوت, 2: a b.exe / c,d.exe",
             "skip = x.exe / y.exe",
             "hidden = a b.exe | c.exe",
-            "layers = 1;text;yes;0.5000;0.1000;0.0500;0;1;0;0.35;yes;هلا%20والله",
+            "layers = 1;text;yes;0.5000;0.1000;0.0500;0;1;0;0.35;yes/0.50/90.0/0.2500/0.10/-/no;هلا%20والله",
+            "layers_apart = yes",
+            "even = no",
+            "note_look = 4",
+            "note_place = 5",
+            "notes_record = yes",
             "replay = games",
             "replay_key = ctrl+Alt+Num+",
             "replay_seconds = 90",

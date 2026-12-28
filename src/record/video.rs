@@ -4,11 +4,11 @@ use crate::config::{Codec, Config};
 use crate::record::audio::{self, Block, RATE, now};
 use crate::record::codec::Receiver;
 use crate::record::store::Cmd;
-use crate::studio::{self, hide::Watcher, paint::Stage};
+use crate::studio::{self, hide::Watcher, paint::Stage, tape};
 use crate::ui::gfx::Rect;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::*;
@@ -16,6 +16,7 @@ use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HMODULE, RECT};
+use windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_IGNORE;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -49,6 +50,8 @@ pub struct Job {
     /// Asks for a key frame as soon as possible, so that a recording can begin there.
     pub key: Arc<AtomicBool>,
     pub out: mpsc::Sender<Cmd>,
+    /// What the layers react to. It must outlive the capture, as clips are finished after it.
+    pub tape: Mutex<Option<Arc<tape::Live>>>,
 }
 
 /// Converts captured BGRA frames to the encoder's NV12 (BT.709, limited range).
@@ -304,7 +307,7 @@ fn capture(
     t0_tx: mpsc::Sender<i64>,
     blocks: mpsc::Receiver<Block>,
 ) -> Result<()> {
-    let Job { monitor, screen, rect, refresh, fps, codec, ref cfg, ref stop, ref key, ref out } = *job;
+    let Job { monitor, screen, rect, refresh, fps, codec, ref cfg, ref stop, ref key, ref out, .. } = *job;
     let pressed = now();
     unsafe {
         let (mut d, mut c) = (None, None);
@@ -374,6 +377,11 @@ fn capture(
         let mut changes = studio::changes();
         let mut watcher = (!set.hidden.is_empty()).then(|| Watcher::new(&set.hidden));
         let mut stage: Option<Stage> = None;
+        let life = |set: &studio::Set| {
+            let mine = set.apart && set.layers.iter().any(|l| l.on && l.apart() && l.screen == screen);
+            mine.then(|| tape::open(&cfg.folder, cfg.replay_ram))
+        };
+        *job.tape.lock().unwrap() = life(&set);
         let mut covers = vec![];
         // The newest picture without anything on it.
         let mut plain: Option<Direct3D11CaptureFrame> = None;
@@ -390,10 +398,12 @@ fn capture(
             }
             if studio::changes() != changes {
                 (changes, set) = (studio::changes(), studio::now());
+                *job.tape.lock().unwrap() = life(&set);
                 watcher = (!set.hidden.is_empty()).then(|| Watcher::new(&set.hidden));
                 fresh = true;
             }
-            let layers: Vec<&studio::Layer> = set.layers.iter().filter(|l| l.on && l.screen == screen).collect();
+            let layers: Vec<&studio::Layer> =
+                set.layers.iter().filter(|l| l.on && l.screen == screen && !(set.apart && l.apart())).collect();
             let time = begin + tick * step;
             if let Some(f) = frame {
                 if let Some(old) = plain.take() {
@@ -426,7 +436,7 @@ fn capture(
                     } else {
                         let s = match &mut stage {
                             Some(s) => s,
-                            None => stage.insert(Stage::new(&d, (size.Width as u32, size.Height as u32))?),
+                            None => stage.insert(Stage::new(&d, (size.Width as u32, size.Height as u32), D2D1_ALPHA_MODE_IGNORE)?),
                         };
                         s.compose(&from, &covers, &layers)?;
                         from = s.texture.clone();

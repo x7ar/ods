@@ -1,24 +1,28 @@
 //! Draws the layers, on a recorded picture as well as on the page where they are arranged.
 use crate::record::audio;
 use crate::studio::figure::{Figure, Pose};
+use crate::studio::hide::Watcher;
 use crate::studio::model::{self, Act, Body};
 use crate::studio::music::{self, Song};
+use crate::studio::tape::{self, Tape};
+use crate::studio::window::{self, Window};
 use crate::studio::{INKS, Kind, Layer, OWN, PULSE, TO_LEFT, TO_RIGHT, TYPED, camera};
 use crate::ui::gfx::*;
 use crate::ui::pictures::{Pixels, decode};
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
-use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::Graphics::Imaging::GUID_WICPixelFormat32bppPBGRA;
+use windows::Win32::System::Time::FileTimeToSystemTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
+use windows_numerics::{Matrix3x2, Vector2};
 
 /// Which keys are shown.
 pub const BOARD_AND_MOUSE: u32 = 0;
@@ -37,6 +41,16 @@ pub const BOXED: u32 = 1;
 /// The looks of a song. The first one is a card.
 pub const STRIP: u32 = 1;
 pub const COVER: u32 = 2;
+
+/// What a clock shows, times three, plus the look of a text.
+pub const SECONDS: u32 = 1;
+pub const DATE: u32 = 2;
+
+/// A shape that is only a line around its place.
+pub const HOLLOW: u32 = 1;
+
+/// The buttons that move a figure's other hand.
+pub const CLICKS: [u16; 3] = [0x01, 0x02, 0x04];
 
 const KEY: f32 = 56.0;
 const GAP: f32 = 6.0;
@@ -96,14 +110,48 @@ fn name(code: u16) -> Option<String> {
     }
 }
 
-fn down(code: u16) -> bool {
+/// The keys that a layer of this style shows.
+pub fn codes(style: u32) -> Vec<u16> {
+    let board = ROWS.iter().flat_map(|r| r.iter().map(|k| k.1));
+    let mouse = [0x01, 0x02, 0x04, 0x05, 0x06];
+    match style {
+        BOARD => board.collect(),
+        MOUSE => mouse.to_vec(),
+        BOARD_AND_MOUSE => board.chain(mouse).collect(),
+        _ => (0x01..=0xde).filter(|c| !matches!(c, 0x03 | 0x10..=0x12)).collect(),
+    }
+}
+
+/// Whether any key is held that belongs to writing or playing.
+pub fn typing() -> bool {
+    (0x20..=0x5au16).chain([0x09, 0x0d, 0x08, 0xa0, 0xa2]).any(pressed)
+}
+
+/// What a clock says at a local time. The hour has always two digits, so its width stays.
+fn clock(wall: i64, style: u32) -> String {
+    let file = windows::Win32::Foundation::FILETIME { dwLowDateTime: wall as u32, dwHighDateTime: (wall >> 32) as u32 };
+    let mut t = Default::default();
+    let _ = unsafe { FileTimeToSystemTime(&file, &mut t) };
+    let (hour, half) = ((t.wHour + 11) % 12 + 1, if t.wHour < 12 { "AM" } else { "PM" });
+    match style / 3 {
+        SECONDS => format!("{hour:02}:{:02}:{:02} {half}", t.wMinute, t.wSecond),
+        DATE => format!("{:04}/{:02}/{:02}  {hour:02}:{:02} {half}", t.wYear, t.wMonth, t.wDay, t.wMinute),
+        _ => format!("{hour:02}:{:02} {half}", t.wMinute),
+    }
+}
+
+pub fn pressed(code: u16) -> bool {
     // Asking for the state now needs no hook, which would slow every key press of a game down.
     unsafe { GetAsyncKeyState(code as i32) as u16 & 0x8000 != 0 }
 }
 
 /// Width by height that a layer keeps, whatever its size.
 fn shape(l: &Layer) -> f32 {
+    if let Some(r) = l.ratio.filter(|_| l.free()) {
+        return r;
+    }
     match (l.kind, l.style) {
+        (Kind::Shape | Kind::Blur | Kind::Window, _) => 16.0 / 9.0,
         (Kind::Camera, WIDE) => 16.0 / 9.0,
         (Kind::Keys, BOARD_AND_MOUSE) => 590.0 / 304.0,
         (Kind::Keys, BOARD) => 400.0 / 304.0,
@@ -116,12 +164,28 @@ fn shape(l: &Layer) -> f32 {
     }
 }
 
+/// A picture that moves: its size, how long one of its pictures is shown, and all of them.
+type Reel = (u32, u32, f32, Vec<Vec<u8>>);
+type Moving = Arc<OnceLock<Option<Reel>>>;
+
+enum Image {
+    Still(Option<ID2D1Bitmap>),
+    Moving(Moving, Option<ID2D1Bitmap>, usize),
+}
+
+/// The box of a layer that is turned around its middle.
+pub fn turned(r: Rect, degrees: f32) -> Rect {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    r.middle(r.w * cos.abs() + r.h * sin.abs(), r.w * sin.abs() + r.h * cos.abs())
+}
+
 pub struct Painter {
     device: ID3D11Device,
     context: ID2D1DeviceContext,
     canvas: Canvas,
     begin: Instant,
-    drawn: Instant,
+    /// The time of the picture that is drawn, and since the one before it.
+    now: f32,
     step: f32,
     figure: Option<(Figure, ID2D1Bitmap1)>,
     /// Figures from files; the inner nothing means the graphics card would not take one.
@@ -131,12 +195,19 @@ pub struct Painter {
     cover: Option<(Arc<Pixels>, ID2D1Bitmap)>,
     /// They are being arranged, so what would be hidden now is shown as well.
     pub arranging: bool,
-    images: HashMap<String, Option<ID2D1Bitmap>>,
-    cameras: HashMap<String, (Arc<camera::Feed>, u64, Option<ID2D1Bitmap>)>,
+    /// A finished clip whose layers are drawn, and the time in it. Otherwise it is about what happens now.
+    pub tape: Option<(Arc<Tape>, f64)>,
+    /// Wait for files instead of leaving them out at first.
+    pub patient: bool,
+    images: HashMap<String, Image>,
+    windows: HashMap<String, (Option<Window>, Instant, Option<ID2D1Bitmap>)>,
+    /// Finds hidden programs on a whole screen that is shown as a layer.
+    watcher: Option<(Vec<String>, Watcher)>,
+    cameras: HashMap<String, (Option<Arc<camera::Feed>>, u64, Option<ID2D1Bitmap>)>,
     /// How much each key glows.
     glow: HashMap<u16, f32>,
     /// Keys pressed lately, and whether each one is still down.
-    latest: VecDeque<(u16, Instant, bool)>,
+    latest: VecDeque<(u16, f32, bool)>,
     voice: f32,
     look: [f32; 2],
     left: f32,
@@ -151,14 +222,18 @@ impl Painter {
             context: context.clone(),
             canvas: Canvas::new(context.cast()?)?,
             begin: now,
-            drawn: now,
+            now: 0.0,
             step: 0.0,
             figure: None,
             models: HashMap::new(),
             music: None,
             cover: None,
             arranging: false,
+            tape: None,
+            patient: false,
             images: HashMap::new(),
+            windows: HashMap::new(),
+            watcher: None,
             cameras: HashMap::new(),
             glow: HashMap::new(),
             latest: VecDeque::new(),
@@ -171,14 +246,68 @@ impl Painter {
 
     /// Draws the layers in this order and returns the box of each.
     pub fn draw(&mut self, area: Rect, layers: &[&Layer]) -> Vec<Rect> {
-        self.step = self.drawn.elapsed().as_secs_f32().min(0.2);
-        self.drawn = Instant::now();
+        self.begin(layers);
+        layers.iter().map(|l| self.layer(area, l)).collect()
+    }
+
+    /// A new picture with these layers begins.
+    pub fn begin(&mut self, layers: &[&Layer]) {
+        let now = self.tape.as_ref().map_or_else(|| self.begin.elapsed().as_secs_f32(), |t| t.1 as f32);
+        let step = now - self.now;
+        // After a jump in a clip nothing glides over from where it was.
+        self.step = if self.tape.is_none() {
+            step.min(0.2)
+        } else if (0.0..0.5).contains(&step) {
+            step
+        } else {
+            60.0
+        };
+        if self.step == 60.0 {
+            self.latest.clear();
+        }
+        self.now = now;
         self.cameras.retain(|name, _| layers.iter().any(|l| l.kind == Kind::Camera && l.text == *name));
         self.models.retain(|path, _| layers.iter().any(|l| l.kind == Kind::Figure && l.style >= OWN && l.text == *path));
         if !layers.iter().any(|l| l.kind == Kind::Music) {
             (self.music, self.cover) = (None, None);
         }
-        layers.iter().map(|l| self.layer(area, l)).collect()
+        self.windows.retain(|name, _| layers.iter().any(|l| l.kind == Kind::Window && l.text == *name));
+    }
+
+    /// Makes parts of a picture unreadable. `behind` is that picture, which fills `area`.
+    pub fn blur(&self, area: Rect, layers: &[&Layer], behind: &ID2D1Bitmap) {
+        for l in layers.iter().filter(|l| l.kind == Kind::Blur) {
+            let r = place(area, l, shape(l));
+            let size = unsafe { behind.GetSize() };
+            let (sx, sy) = (area.w / size.width, area.h / size.height);
+            let part = Rect::new((r.x - area.x) / sx, (r.y - area.y) / sy, r.w / sx, r.h / sy);
+            // Even the weakest leaves nothing of a small text.
+            let far = size.width * (0.006 + 0.03 * l.speed);
+            let draw = || -> Result<()> {
+                unsafe {
+                    let made = self.context.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+                    made.SetInput(0, behind, true);
+                    let set = |k: i32, v: [u8; 4]| made.SetValue(k as u32, D2D1_PROPERTY_TYPE_UNKNOWN, &v);
+                    set(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0, far.to_le_bytes())?;
+                    set(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0, D2D1_BORDER_MODE_HARD.0.to_le_bytes())?;
+                    let mut before = Matrix3x2::identity();
+                    self.context.GetTransform(&mut before);
+                    let to = Matrix3x2 { M11: sx, M22: sy, M31: area.x, M32: area.y, ..Matrix3x2::identity() };
+                    self.canvas.round_clip(r, l.round.unwrap_or(0.0) * r.w.min(r.h) / 2.0);
+                    self.context.SetTransform(&(to * before));
+                    let at = Vector2 { X: part.x, Y: part.y };
+                    let how = (D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+                    self.context.DrawImage(&made.GetOutput()?, Some(&at), Some(&part.d2d()), how.0, how.1);
+                    self.context.SetTransform(&before);
+                    self.canvas.unround();
+                    Ok(())
+                }
+            };
+            // What should not be seen is covered instead, if this does not work.
+            if draw().is_err() {
+                self.canvas.fill(r, 0.0, rgb(0x16171c));
+            }
+        }
     }
 
     /// Something that must not be seen.
@@ -194,31 +323,79 @@ impl Painter {
         now + (to - now) * (1.0 - (-self.step * speed).exp())
     }
 
-    fn layer(&mut self, area: Rect, l: &Layer) -> Rect {
-        if l.kind == Kind::Text {
-            return self.text(area, l);
+    /// Draws one layer and returns its box as it is before it is turned.
+    pub fn layer(&mut self, area: Rect, l: &Layer) -> Rect {
+        let text = match l.kind {
+            Kind::Clock => clock(self.tape.as_ref().map_or_else(tape::wall, |t| t.0.wall + (t.1 * 1e7) as i64), l.style),
+            _ => l.text.clone(),
+        };
+        let words = matches!(l.kind, Kind::Text | Kind::Clock);
+        let image = match l.kind {
+            Kind::Image => self.image(&l.text),
+            Kind::Window => self.window(&l.text),
+            _ => None,
+        };
+        let r = if words {
+            self.text_box(area, l, &text)
+        } else {
+            let own = image.as_ref().filter(|_| l.ratio.is_none()).map(|b| unsafe { b.GetSize() });
+            place(area, l, own.map_or(shape(l), |s| s.width / s.height.max(1.0)))
+        };
+        let mut before = Matrix3x2::identity();
+        unsafe { self.canvas.rt.GetTransform(&mut before) };
+        if l.turn != 0.0 {
+            let (sin, cos) = l.turn.to_radians().sin_cos();
+            let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+            let turn = Matrix3x2 { M11: cos, M12: sin, M21: -sin, M22: cos, M31: x - cos * x + sin * y, M32: y - sin * x - cos * y };
+            unsafe { self.canvas.rt.SetTransform(&(turn * before)) };
         }
-        let mut ratio = shape(l);
-        let image = if l.kind == Kind::Image { self.image(&l.text) } else { None };
-        if let Some(b) = &image {
-            let s = unsafe { b.GetSize() };
-            ratio = s.width / s.height.max(1.0);
+        if l.alpha < 1.0 {
+            self.canvas.veil(l.alpha);
         }
-        let w = l.size * area.w;
-        let at = Rect::new(area.x + l.x * area.w, area.y + l.y * area.h, 0.0, 0.0);
-        let r = at.middle(w, w / ratio);
+        self.inside(area, r, l, &text, image);
+        if l.alpha < 1.0 {
+            self.canvas.unround();
+        }
+        unsafe { self.canvas.rt.SetTransform(&before) };
+        r
+    }
+
+    fn inside(&mut self, area: Rect, r: Rect, l: &Layer, text: &str, image: Option<ID2D1Bitmap>) {
+        let small = r.w.min(r.h) / 2.0;
+        let ink = rgb(INKS[l.ink as usize % INKS.len()]);
+        let edge = l.edge * 0.08 * small;
         match l.kind {
-            Kind::Image => match image {
-                Some(b) => self.canvas.stretch(r, &b, 1.0),
-                None => self.empty(r, '\u{eb9f}'),
+            Kind::Image | Kind::Window => match image {
+                Some(b) => {
+                    let radius = l.round.unwrap_or(0.0) * small;
+                    self.canvas.image(r, radius, &b);
+                    if l.kind == Kind::Window {
+                        self.hide(r, radius, &l.text);
+                    }
+                    if l.edge > 0.0 {
+                        self.canvas.frame(r, radius, edge.max(1.0), ink);
+                    }
+                }
+                // A window that is closed leaves nothing behind in recordings.
+                None if l.kind == Kind::Window && !self.arranging => {}
+                None => self.empty(r, if l.kind == Kind::Window { '\u{e737}' } else { '\u{eb9f}' }),
             },
+            Kind::Shape => {
+                let radius = l.round.unwrap_or(0.0) * small;
+                if l.style == HOLLOW {
+                    self.canvas.frame(r, radius, (0.2 * small * l.edge.max(0.05)).max(1.0), ink);
+                } else {
+                    self.canvas.fill(r, radius, ink);
+                }
+            }
+            // Drawn with the picture behind it.
+            Kind::Blur => {}
             Kind::Camera => self.camera(r, l),
             Kind::Keys => self.keys(r, l.style),
             Kind::Figure => self.figure(r, l),
             Kind::Music => self.song(r, l.style),
-            Kind::Text => {}
+            Kind::Text | Kind::Clock => self.text(area, r, l, text),
         }
-        r
     }
 
     fn empty(&self, r: Rect, icon: char) {
@@ -228,38 +405,45 @@ impl Painter {
 
     // ---- Text ----
 
-    fn text(&mut self, area: Rect, l: &Layer) -> Rect {
-        let time = self.begin.elapsed().as_secs_f32();
+    fn text_box(&self, area: Rect, l: &Layer, text: &str) -> Rect {
+        let px = l.size * area.h;
+        // Digits differ a little in width, which should not make a clock tremble.
+        let same: String = text.chars().map(|c| if l.kind == Kind::Clock && c.is_ascii_digit() { '0' } else { c }).collect();
+        let (w, h) = self.canvas.measure(&same, font(px).heavy(), 1e5);
+        let at = Rect::new(area.x + l.x * area.w, area.y + l.y * area.h, 0.0, 0.0);
+        let all = at.middle(w + px * 0.8, h + px * 0.25);
+        if l.motion == TO_LEFT || l.motion == TO_RIGHT { Rect { x: area.x, w: area.w, ..all } } else { all }
+    }
+
+    fn text(&self, area: Rect, all: Rect, l: &Layer, text: &str) {
+        let time = self.now;
         let c = &self.canvas;
         let px = l.size * area.h;
         let f = font(px).heavy();
-        let (w, h) = c.measure(&l.text, f, 1e5);
+        let (w, h) = c.measure(text, f, 1e5);
         let at = Rect::new(area.x + l.x * area.w, area.y + l.y * area.h, 0.0, 0.0);
-        let mut all = at.middle(w + px * 0.8, h + px * 0.25);
         let (words, mut ink) = (at.middle(w + 2.0, h), rgb(INKS[l.ink as usize % INKS.len()]));
+        let look = l.style % 3;
         let dark = INKS[l.ink as usize % INKS.len()] == 0x23262e;
         let other = rgb(if dark { 0xffffff } else { 0x0c0d11 });
         let runs = l.motion == TO_LEFT || l.motion == TO_RIGHT;
-        if runs {
-            all = Rect { x: area.x, w: area.w, ..all };
-        }
-        let back = if l.style == BOXED { 0.78 } else { 0.0 };
+        let back = if look == BOXED { 0.78 } else { 0.0 };
         if back > 0.0 {
             c.fill(all, if runs { 0.0 } else { px * 0.28 }, fade(other, back));
         }
         if l.motion == PULSE {
             ink = fade(ink, 0.62 + 0.38 * (time * (1.0 + 6.0 * l.speed)).sin());
         }
-        let mut text = l.text.clone();
+        let mut text = text.to_string();
         if l.motion == TYPED {
             // Letter by letter, a rest, and again.
             let letters = text.chars().count();
             let n = (time * (3.0 + 27.0 * l.speed)) as usize % (letters + (4.0 * (3.0 + 27.0 * l.speed)) as usize);
             text = text.chars().take(n).collect();
         }
-        let Ok(made) = c.layout(&text, f, if is_arabic(&l.text) { Side::Right } else { Side::Left }, words.w, words.h) else { return all };
+        let Ok(made) = c.layout(&text, f, if is_arabic(&l.text) { Side::Right } else { Side::Left }, words.w, words.h) else { return };
         let say = |x: f32| {
-            if l.style == OUTLINED {
+            if look == OUTLINED {
                 for i in 0..12 {
                     let (sin, cos) = (i as f32 * std::f32::consts::TAU / 12.0).sin_cos();
                     c.place(&made, x + cos * px * 0.055, words.y + sin * px * 0.055, fade(other, ink.a * 0.9));
@@ -281,13 +465,33 @@ impl Painter {
         } else {
             say(words.x);
         }
-        all
     }
 
     // ---- Pictures ----
 
     fn image(&mut self, path: &str) -> Option<ID2D1Bitmap> {
-        if let Some(b) = self.images.get(path) {
+        let time = self.now;
+        if path.to_lowercase().ends_with(".gif") {
+            let slot = self.images.entry(path.into()).or_insert_with(|| {
+                let (slot, file) = (Moving::default(), path.to_string());
+                let fill = slot.clone();
+                std::thread::spawn(move || fill.set(crate::editor::export::reel(&file)));
+                Image::Moving(slot, None, usize::MAX)
+            });
+            let Image::Moving(slot, bitmap, shown) = slot else { return None };
+            let reel = if self.patient { Some(slot.wait()) } else { slot.get() };
+            let (w, h, each, list) = reel?.as_ref()?;
+            let at = (time / each) as usize % list.len();
+            if *shown != at {
+                match bitmap {
+                    Some(b) => _ = unsafe { b.CopyFromMemory(None, list[at].as_ptr() as _, w * 4) },
+                    None => *bitmap = self.canvas.bitmap(*w, *h, &list[at]).ok(),
+                }
+                *shown = at;
+            }
+            return bitmap.clone();
+        }
+        if let Some(Image::Still(b)) = self.images.get(path) {
             return b.clone();
         }
         // Never larger than a screen could show.
@@ -296,55 +500,124 @@ impl Painter {
             self.canvas.bitmap(w, h, &pixels)
         };
         let made = if path.is_empty() { None } else { load().inspect_err(|e| crate::log(&format!("{path}: {e}"))).ok() };
-        self.images.insert(path.into(), made.clone());
+        self.images.insert(path.into(), Image::Still(made.clone()));
         made
     }
 
-    fn camera(&mut self, r: Rect, l: &Layer) {
-        let (feed, seen, bitmap) = self.cameras.entry(l.text.clone()).or_insert_with(|| (camera::open(&l.text), 0, None));
+    /// The newest picture of a window, which is looked for until it is there.
+    fn window(&mut self, name: &str) -> Option<ID2D1Bitmap> {
+        // Programs that must not be seen are not shown this way either.
+        if name.is_empty() || crate::studio::now().hidden.iter().any(|h| h.eq_ignore_ascii_case(name)) {
+            return None;
+        }
+        let device = &self.device;
+        let (window, tried, bitmap) = self.windows.entry(name.into()).or_insert_with(|| (None, Instant::now() - TRY, None));
+        if tried.elapsed() >= TRY {
+            *tried = Instant::now();
+            if !window.as_ref().is_some_and(Window::there) {
+                (*window, *bitmap) = (Window::open(device, name).ok(), None);
+            }
+        }
+        if let Some(t) = window.as_mut().and_then(Window::next)
+            && let Ok(b) = over(&self.context, &t, D2D1_ALPHA_MODE_IGNORE)
         {
+            *bitmap = b.cast().ok();
+        }
+        bitmap.clone()
+    }
+
+    /// Covers hidden programs on the picture of a whole screen.
+    fn hide(&mut self, r: Rect, radius: f32, name: &str) {
+        let hidden = &crate::studio::now().hidden;
+        let Some(screen) = window::screen(name).filter(|_| !hidden.is_empty()) else { return };
+        if self.watcher.as_ref().is_none_or(|w| w.0 != *hidden) {
+            self.watcher = Some((hidden.clone(), Watcher::new(hidden)));
+        }
+        let s = screen.rect;
+        let (w, h) = ((s.right - s.left).max(1) as f32, (s.bottom - s.top).max(1) as f32);
+        // As `image` places the picture.
+        let k = (r.w / w).max(r.h / h);
+        let all = r.middle(w * k, h * k);
+        let boxes = self.watcher.as_mut().map(|w| w.1.look()).unwrap_or_default();
+        self.canvas.round_clip(r, radius);
+        for b in boxes {
+            let at = |v: i32, from: i32| (v - from) as f32 * k;
+            let b = Rect::new(all.x + at(b[0], s.left), all.y + at(b[1], s.top), at(b[2], b[0]), at(b[3], b[1])).both(r);
+            if b.w > 0.0 && b.h > 0.0 {
+                self.cover(b);
+            }
+        }
+        self.canvas.unround();
+    }
+
+    fn camera(&mut self, r: Rect, l: &Layer) {
+        let live = self.tape.is_none();
+        let new = || (live.then(|| camera::open(&l.text)), 0, None);
+        let (feed, seen, bitmap) = self.cameras.entry(l.text.clone()).or_insert_with(new);
+        let mut show = |w: u32, h: u32, pixels: &[u8]| {
+            let size = bitmap.as_ref().map(|b| unsafe { b.GetPixelSize() });
+            if size.is_none_or(|s| (s.width, s.height) != (w, h)) {
+                let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE };
+                let how = D2D1_BITMAP_PROPERTIES { pixelFormat: format, dpiX: 96.0, dpiY: 96.0 };
+                *bitmap = unsafe { self.canvas.rt.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &how) }.ok();
+            }
+            if let Some(b) = bitmap.as_ref() {
+                let _ = unsafe { b.CopyFromMemory(None, pixels.as_ptr() as _, w * 4) };
+            }
+        };
+        if let Some((tape, t)) = &self.tape {
+            if let Some(at) = tape.shot(&l.text, *t).filter(|at| *at as u64 + 1 != *seen) {
+                *seen = at as u64 + 1;
+                if let Some((w, h, pixels)) = tape.picture(&l.text, at) {
+                    show(w, h, &pixels);
+                }
+            }
+        } else if let Some(feed) = feed {
             let p = feed.picture.lock().unwrap();
+            if p.count != 0 && *seen != p.count {
+                show(p.w, p.h, &p.pixels);
+            }
             if p.count == 0 {
                 *bitmap = None;
-            } else if *seen != p.count {
-                let size = bitmap.as_ref().map(|b| unsafe { b.GetPixelSize() });
-                if size.is_none_or(|s| (s.width, s.height) != (p.w, p.h)) {
-                    let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE };
-                    let how = D2D1_BITMAP_PROPERTIES { pixelFormat: format, dpiX: 96.0, dpiY: 96.0 };
-                    *bitmap = unsafe { self.canvas.rt.CreateBitmap(D2D_SIZE_U { width: p.w, height: p.h }, None, 0, &how) }.ok();
-                }
-                if let Some(b) = bitmap {
-                    let _ = unsafe { b.CopyFromMemory(None, p.pixels.as_ptr() as _, p.w * 4) };
-                }
             }
             *seen = p.count;
         }
-        let radius = if l.style == ROUND { r.w / 2.0 } else { r.h * 0.09 };
+        let usual = if l.style == ROUND { 1.0 } else { 0.18 };
+        let radius = l.round.unwrap_or(usual) * r.w.min(r.h) / 2.0;
         let Some(b) = bitmap.clone() else {
             self.canvas.fill(r, radius, fade(rgb(0x1c1e26), 0.92));
             return self.canvas.icon(r, '\u{e722}', r.h * 0.28, rgb(0x8a8f9e));
         };
         if l.mirror {
             let middle = r.x + r.w / 2.0;
-            let mut turned = windows_numerics::Matrix3x2::identity();
-            (turned.M11, turned.M31) = (-1.0, middle * 2.0);
-            let mut before = windows_numerics::Matrix3x2::identity();
+            let turned = Matrix3x2 { M11: -1.0, M31: middle * 2.0, ..Matrix3x2::identity() };
+            let mut before = Matrix3x2::identity();
             unsafe {
                 self.canvas.rt.GetTransform(&mut before);
-                self.canvas.rt.SetTransform(&turned);
+                self.canvas.rt.SetTransform(&(turned * before));
                 self.canvas.image(r, radius, &b);
                 self.canvas.rt.SetTransform(&before);
             }
         } else {
             self.canvas.image(r, radius, &b);
         }
-        self.canvas.frame(r, radius, (r.w * 0.012).max(1.0), fade(rgb(INKS[l.ink as usize % INKS.len()]), 0.95));
+        if l.edge == 0.0 {
+            return;
+        }
+        self.canvas.frame(r, radius, (r.w * 0.04 * l.edge).max(1.0), fade(rgb(INKS[l.ink as usize % INKS.len()]), 0.95));
     }
 
     // ---- Keys ----
 
+    fn down(&self, code: u16) -> bool {
+        match &self.tape {
+            Some((tape, t)) => tape.down(code, *t),
+            None => pressed(code),
+        }
+    }
+
     fn lit(&mut self, code: u16) -> f32 {
-        let is = down(code) as u8 as f32;
+        let is = self.down(code) as u8 as f32;
         let now = self.glow.get(&code).copied().unwrap_or(0.0);
         // At once when it is pressed, and softly when it is let go.
         let next = if is > now { 1.0 } else { self.ease(now, is, 14.0) };
@@ -406,9 +679,9 @@ impl Painter {
 
     /// The keys pressed last, the newest at the end.
     fn chips(&mut self, r: Rect, u: f32) {
-        let now = Instant::now();
-        for code in (0x01..=0xdeu16).filter(|c| !matches!(c, 0x03 | 0x10..=0x12)) {
-            let (is, old) = (down(code), self.latest.iter().rposition(|k| k.0 == code && k.2));
+        let now = self.now;
+        for code in codes(LATEST) {
+            let (is, old) = (self.down(code), self.latest.iter().rposition(|k| k.0 == code && k.2));
             match old {
                 Some(i) if is => self.latest[i].1 = now,
                 Some(i) => self.latest[i].2 = false,
@@ -416,7 +689,7 @@ impl Painter {
                 None => {}
             }
         }
-        self.latest.retain(|k| k.1.elapsed().as_secs_f32() < 1.6);
+        self.latest.retain(|k| now - k.1 < 1.6);
         let mut row = r;
         for (code, since, held) in self.latest.iter().rev() {
             let text = name(*code).unwrap_or_default();
@@ -427,7 +700,7 @@ impl Painter {
             let at = row.right(w);
             row.right(GAP * u);
             let c = &self.canvas;
-            let a = ((1.6 - since.elapsed().as_secs_f32()) * 2.5).clamp(0.0, 1.0);
+            let a = ((1.6 - (now - since)) * 2.5).clamp(0.0, 1.0);
             let (back, ink) = if *held { (rgb(0xffffff), rgb(0x14151b)) } else { (fade(rgb(0x14151b), 0.78), rgb(0xf1f2f6)) };
             c.fill(at.pad(0.0, 4.0 * u), 12.0 * u, fade(back, a));
             c.text(at, &text, font(24.0 * u).bold(), Side::Center, fade(ink, a));
@@ -436,34 +709,26 @@ impl Painter {
 
     // ---- The figure ----
 
-    /// A picture on the graphics card, for Direct2D to draw.
     fn over(&self, texture: &ID3D11Texture2D) -> Result<ID2D1Bitmap1> {
-        let how = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            ..Default::default()
-        };
-        unsafe { self.context.CreateBitmapFromDxgiSurface(&texture.cast::<IDXGISurface>()?, Some(&how)) }
+        over(&self.context, texture, D2D1_ALPHA_MODE_PREMULTIPLIED)
     }
 
     /// What a figure does now: it follows the voice, the mouse and the keys.
     fn act(&mut self, l: &Layer) -> Act {
-        let time = self.begin.elapsed().as_secs_f32();
-        let loud = audio::voice().unwrap_or(0.0);
+        let time = self.now;
+        let ([loud, x, y], typing) = match &self.tape {
+            Some((tape, t)) => (tape.point(*t), tape.down(tape::ANY, *t)),
+            None => {
+                let [x, y] = tape::mouse();
+                ([audio::voice().unwrap_or(0.0), x, y], typing())
+            }
+        };
         // Speech is around -20 dB, which should open the mouth well.
         let open = ((20.0 * loud.max(1e-5).log10() + 46.0) / 34.0).clamp(0.0, 1.0);
         self.voice = self.ease(self.voice, open, if open > self.voice { 40.0 } else { 14.0 });
-        let mut p = POINT::default();
-        let (w, h) = unsafe {
-            let _ = GetCursorPos(&mut p);
-            (GetSystemMetrics(SM_CXSCREEN).max(1) as f32, GetSystemMetrics(SM_CYSCREEN).max(1) as f32)
-        };
-        let to = [p.x as f32 / w * 2.0 - 1.0, 1.0 - p.y as f32 / h * 2.0];
-        self.look = [0, 1].map(|i| self.ease(self.look[i], to[i].clamp(-1.0, 1.0), 7.0));
+        self.look = [0, 1].map(|i| self.ease(self.look[i], [x, y][i], 7.0));
         // The hand on this side of the picture takes the keyboard, the other one the mouse.
-        let typing = (0x20..=0x5au16).chain([0x09, 0x0d, 0x08, 0xa0, 0xa2]).any(down);
-        let clicking = [0x01, 0x02, 0x04].into_iter().any(down);
+        let clicking = CLICKS.into_iter().any(|c| self.down(c));
         self.left = self.ease(self.left, typing as u8 as f32, 26.0);
         self.right = self.ease(self.right, clicking as u8 as f32, 26.0);
         Act {
@@ -516,7 +781,8 @@ impl Painter {
             None if l.text.is_empty() => Arc::default(),
             None => self.models.entry(l.text.clone()).or_insert_with(|| (model::open(&l.text), None)).0.clone(),
         };
-        let Some(Ok(m)) = slot.get() else {
+        let made = if self.patient && !l.text.is_empty() { Some(slot.wait()) } else { slot.get() };
+        let Some(Ok(m)) = made else {
             if self.arranging {
                 self.empty(r, '\u{e77b}');
             }
@@ -547,7 +813,7 @@ impl Painter {
         let more = w - r.w;
         // It rests at both ends.
         let way = more / (f.size * 1.6);
-        let t = self.begin.elapsed().as_secs_f32() % (way * 2.0 + 5.0);
+        let t = self.now % (way * 2.0 + 5.0);
         let part = ((t - 2.5).clamp(0.0, way) - (t - way - 5.0).clamp(0.0, way)) / way;
         let part = if is_arabic(text) { 1.0 - part } else { part };
         c.clip(r);
@@ -568,7 +834,7 @@ impl Painter {
 
     /// Bars that dance while it plays.
     fn bars(&self, r: Rect, playing: bool) {
-        let (time, w) = (self.begin.elapsed().as_secs_f32(), r.w / 7.0);
+        let (time, w) = (self.now, r.w / 7.0);
         for i in 0..4 {
             let k = i as f32;
             let wave = (time * (5.1 + k * 1.3) + k * 1.9).sin() * 0.5 + (time * (3.3 + k * 0.7) + k).sin() * 0.5;
@@ -578,8 +844,11 @@ impl Painter {
     }
 
     fn song(&mut self, r: Rect, style: u32) {
-        let feed = self.music.get_or_insert_with(music::open).clone();
-        let song = feed.song.lock().unwrap().clone().filter(|s| s.playing || self.arranging);
+        let song = match &self.tape {
+            Some((tape, t)) => tape.song(*t),
+            None => self.music.get_or_insert_with(music::open).song.lock().unwrap().clone(),
+        };
+        let song = song.filter(|s| s.playing || self.arranging);
         if song.is_none() && !self.arranging {
             return;
         }
@@ -647,6 +916,26 @@ impl Painter {
     }
 }
 
+/// How long to wait before looking for a window again.
+const TRY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A picture on the graphics card, for Direct2D to draw.
+fn over(context: &ID2D1DeviceContext, texture: &ID3D11Texture2D, alpha: D2D1_ALPHA_MODE) -> Result<ID2D1Bitmap1> {
+    let how = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: alpha },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        ..Default::default()
+    };
+    unsafe { context.CreateBitmapFromDxgiSurface(&texture.cast::<IDXGISurface>()?, Some(&how)) }
+}
+
+/// The box of a layer that is not a text.
+fn place(area: Rect, l: &Layer, ratio: f32) -> Rect {
+    let w = l.size * area.w;
+    Rect::new(area.x + l.x * area.w, area.y + l.y * area.h, 0.0, 0.0).middle(w, w / ratio)
+}
+
 /// A picture from a capture, with everything laid over it.
 pub struct Stage {
     context: ID3D11DeviceContext,
@@ -657,7 +946,8 @@ pub struct Stage {
 }
 
 impl Stage {
-    pub fn new(device: &ID3D11Device, (w, h): (u32, u32)) -> Result<Stage> {
+    /// `alpha` says whether it can be seen through.
+    pub fn new(device: &ID3D11Device, (w, h): (u32, u32), alpha: D2D1_ALPHA_MODE) -> Result<Stage> {
         unsafe {
             let desc = D3D11_TEXTURE2D_DESC {
                 Width: w,
@@ -677,7 +967,7 @@ impl Stage {
                 .CreateDevice(&device.cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice>()?)?
                 .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             let how = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: alpha },
                 dpiX: 96.0,
                 dpiY: 96.0,
                 bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
@@ -695,9 +985,136 @@ impl Stage {
         unsafe {
             self.context.CopyResource(&self.texture, from);
             self.draw.BeginDraw();
+            let area = Rect::new(0.0, 0.0, self.size.0, self.size.1);
+            if layers.iter().any(|l| l.kind == Kind::Blur) {
+                self.painter.blur(area, layers, &over(&self.draw, from, D2D1_ALPHA_MODE_IGNORE)?.cast()?);
+            }
+            // After that, so that nothing of a hidden program shows through.
             covers.iter().for_each(|r| self.painter.cover(*r));
-            self.painter.draw(Rect::new(0.0, 0.0, self.size.0, self.size.1), layers);
+            self.painter.draw(area, layers);
             self.draw.EndDraw(None, None)
+        }
+    }
+}
+
+/// The layers of a finished clip on one picture that can be seen through, each in a place of its own,
+/// for ffmpeg to cut out and lay over the video. Much smaller than a picture of the whole video.
+pub struct Sheet {
+    stage: Stage,
+    copy: ID3D11Texture2D,
+    area: Rect,
+    layers: Vec<(Layer, Place)>,
+    pub size: (u32, u32),
+}
+
+/// Where a layer is on the sheet, its size, and where it belongs on the video.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub sheet: (u32, u32),
+    pub size: (u32, u32),
+    pub video: (u32, u32),
+}
+
+/// Puts boxes into rows, and says how large everything is then.
+fn rows(boxes: &[(u32, u32)]) -> (Vec<(u32, u32)>, (u32, u32)) {
+    let (mut x, mut y, mut tall, mut size) = (0, 0, 0, (2, 2));
+    let mut places = vec![];
+    for (w, h) in boxes {
+        if x > 0 && x + w > 8192 {
+            (x, y, tall) = (0, y + tall, 0);
+        }
+        places.push((x, y));
+        (x, tall) = (x + w, tall.max(*h));
+        size = (size.0.max(x), size.1.max(y + h));
+    }
+    (places, size)
+}
+
+impl Sheet {
+    /// `video` is the size of the video. The places are those of the layers in the same order; one
+    /// that is outside of the video has none.
+    pub fn new(layers: &[Layer], tape: &Arc<Tape>, video: (u32, u32)) -> Result<(Sheet, Vec<Option<Place>>)> {
+        let mut device = None;
+        for kind in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+            let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+            let made =
+                unsafe { D3D11CreateDevice(None, kind, Default::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, None) };
+            if made.is_ok() {
+                break;
+            }
+        }
+        let device = device.ok_or(Error::from(windows::Win32::Foundation::E_FAIL))?;
+        let area = Rect::new(0.0, 0.0, video.0 as f32, video.1 as f32);
+        let ready = |size, t| -> Result<Stage> {
+            let mut stage = Stage::new(&device, size, D2D1_ALPHA_MODE_PREMULTIPLIED)?;
+            (stage.painter.patient, stage.painter.tape) = (true, Some((tape.clone(), t)));
+            Ok(stage)
+        };
+        // Only drawing tells how large they are.
+        let mut first = ready((16, 16), 0.0)?;
+        unsafe { first.draw.BeginDraw() };
+        let boxes = first.painter.draw(area, &layers.iter().collect::<Vec<_>>());
+        unsafe { first.draw.EndDraw(None, None)? };
+        let cells: Vec<Option<[u32; 4]>> = layers
+            .iter()
+            .zip(boxes)
+            .map(|(l, r)| {
+                let r = turned(r, l.turn);
+                // Outlines and lines reach out a little.
+                let more = 4.0 + r.w.min(r.h) * 0.03;
+                let r = r.pad(-more, -more).both(area);
+                let even = |v: f32| v as u32 / 2 * 2;
+                let (x, y) = (even(r.x), even(r.y));
+                let size = |from: u32, to: f32, all: u32| (even(to + 1.99).min(all / 2 * 2)).saturating_sub(from);
+                let (w, h) = (size(x, r.end(), video.0), size(y, r.foot(), video.1));
+                (r.w > 0.0 && r.h > 0.0 && w > 0 && h > 0).then_some([x, y, w, h])
+            })
+            .collect();
+        let (at, size) = rows(&cells.iter().flatten().map(|c| (c[2], c[3])).collect::<Vec<_>>());
+        let mut at = at.into_iter();
+        let places: Vec<Option<Place>> =
+            cells.iter().map(|c| c.and_then(|c| Some(Place { sheet: at.next()?, size: (c[2], c[3]), video: (c[0], c[1]) }))).collect();
+        let stage = ready(size, 0.0)?;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { stage.texture.GetDesc(&mut desc) };
+        (desc.Usage, desc.BindFlags, desc.CPUAccessFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
+        let mut copy = None;
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut copy))? };
+        let copy = copy.ok_or(Error::from(windows::Win32::Foundation::E_FAIL))?;
+        let layers = layers.iter().zip(&places).filter_map(|(l, p)| Some((l.clone(), (*p)?))).collect();
+        Ok((Sheet { stage, copy, area, layers, size }, places))
+    }
+
+    /// The sheet at this second of the clip: BGRA, colours already multiplied by alpha.
+    pub fn draw(&mut self, t: f64) -> Result<Vec<u8>> {
+        let (s, c) = (&mut self.stage, &self.copy);
+        if let Some(tape) = &mut s.painter.tape {
+            tape.1 = t;
+        }
+        unsafe {
+            s.draw.BeginDraw();
+            s.draw.Clear(None);
+            s.painter.begin(&self.layers.iter().map(|l| &l.0).collect::<Vec<_>>());
+            for (l, p) in &self.layers {
+                let cell = Rect::new(p.sheet.0 as f32, p.sheet.1 as f32, p.size.0 as f32, p.size.1 as f32);
+                s.painter.canvas.clip(cell);
+                let (x, y) = (cell.x - p.video.0 as f32, cell.y - p.video.1 as f32);
+                s.draw.SetTransform(&Matrix3x2 { M31: x, M32: y, ..Matrix3x2::identity() });
+                s.painter.layer(self.area, l);
+                s.draw.SetTransform(&Matrix3x2::identity());
+                s.painter.canvas.unclip();
+            }
+            s.draw.EndDraw(None, None)?;
+            s.context.CopyResource(c, &s.texture);
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            s.context.Map(c, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            let line = self.size.0 as usize * 4;
+            let mut out = Vec::with_capacity(line * self.size.1 as usize);
+            for y in 0..self.size.1 as usize {
+                out.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), line));
+            }
+            s.context.Unmap(c, 0);
+            Ok(out)
         }
     }
 }
@@ -706,7 +1123,28 @@ impl Stage {
 mod tests {
     use super::*;
     use windows::Win32::Foundation::HMODULE;
-    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+
+    #[test]
+    fn a_sheet_has_a_place_for_every_layer() {
+        let _ = wasapi::initialize_mta().ok();
+        assert_eq!(rows(&[(8000, 10), (100, 30), (200, 20), (300, 4)]), (vec![(0, 0), (8000, 0), (0, 30), (200, 30)], (8100, 50)));
+        let shape = Layer { size: 0.1, ratio: Some(1.0), ink: 3, ..Layer::new(1, Kind::Shape, "") };
+        let half = Layer { x: 0.0, alpha: 0.5, ..shape.clone() };
+        let turned = Layer { x: 0.8, turn: 45.0, ..shape.clone() };
+        let (mut sheet, places) = Sheet::new(&[shape, half, turned], &Arc::default(), (640, 360)).unwrap();
+        let pixels = sheet.draw(0.0).unwrap();
+        let places: Vec<Place> = places.into_iter().map(Option::unwrap).collect();
+        // One reaches out of the video, and only the part inside counts.
+        assert!(places[1].video.0 == 0 && places[1].size.0 < places[0].size.0 && places[2].size.0 > places[0].size.0);
+        let at = |x: f32, y: f32, p: &Place| {
+            let (x, y) = (x as u32 - p.video.0 + p.sheet.0, y as u32 - p.video.1 + p.sheet.1);
+            pixels[(y * sheet.size.0 + x) as usize * 4 + 3]
+        };
+        assert_eq!(at(320.0, 180.0, &places[0]), 255);
+        assert!((120..136).contains(&at(5.0, 180.0, &places[1])));
+        // Turned, its corner is above its middle, and nothing is where the corner was.
+        assert_eq!((at(512.0, 180.0 - 40.0, &places[2]), at(512.0 - 29.0, 180.0 - 29.0, &places[2])), (255, 0));
+    }
 
     /// Lays everything over a plain picture and looks at the result. With RECORDER_SHOT set to a
     /// file, that picture (BGRA, 1280x720) is kept.
@@ -728,7 +1166,7 @@ mod tests {
             )
             .unwrap();
             let (d, c) = (d.unwrap(), c.unwrap());
-            let mut stage = Stage::new(&d, (1280, 720)).unwrap();
+            let mut stage = Stage::new(&d, (1280, 720), D2D1_ALPHA_MODE_IGNORE).unwrap();
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             stage.texture.GetDesc(&mut desc);
             let grey = vec![0x50u8; 1280 * 720 * 4];
