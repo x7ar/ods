@@ -4,14 +4,28 @@ I was bored and wanted something light and easy, with nothing complicated about 
 
 So I built it in Rust, and all of it is about performance. Most updates will be about how it looks, or purely about speed. That's it, really.
 
-- Always keeps the last minutes of every screen; F10 / F9 saves them.
-- Records every screen to its own file: H.264, HEVC or AV1, encoded by the graphics card.
-- Every group of programs, and the microphone, on its own audio track.
-- A simple studio per screen (camera, text, pictures, keys and mouse, 3D characters of your own from GLB or VRM files, the song Spotify plays), and programs you can hide from recordings.
-- An editor with the usual shortcuts.
-- Arabic and English. No web technology inside.
+![The home page: both screens keep their last five minutes](docs/en-home.webp)
 
-**[Download the latest version](../../releases/latest)**: get `RecorderSetup.exe` and run it. Needs Windows 11 (64-bit).
+**[Download the latest version](../../releases/latest)**: get `RecorderSetup.exe` and run it. Needs Windows 11 (64-bit). The file is not signed, so Windows may warn you the first time.
+
+| Feature | What it does |
+|---|---|
+| **Instant replay** | Always keeps the last 30 seconds to 10 minutes of every screen. Something great happened? Press F10 and it is saved. |
+| **Every screen its own file** | With its own key, up to 120 frames per second. H.264, HEVC or AV1, encoded by the graphics card. |
+| **Every sound its own track** | Game, call, music, browser and microphone apart. Drag a program to the group you want. |
+| **Studio** | Camera, moving texts, pictures, keys and mouse, a 3D character of your own (GLB or VRM) and the song Spotify plays. Only in the recording, not in your way. |
+| **Hidden programs** | A dark box covers the programs you choose, in every recording. |
+| **Editor** | Cut, add text, set the volume of every track and clean the noise from your voice, all with the usual shortcuts. |
+| **Alerts** | A trophy and a sound when a clip is saved. Use your own sounds if you like. |
+| **Games** | Can start by itself when you open a game and rest when you close it. |
+
+**How light is it?** Keeping two 1440p screens with four groups of sounds and a microphone took about 1.3% of the processor and 0.5% of the graphics card's 3D part, besides its video encoder, and about 390 MB of memory (Core i5-12400, RTX 3070).
+
+**Private:** no account, nothing is uploaded and nothing is put into your games. The program only asks GitHub once a day whether there is a new version, and you can turn that off.
+
+Arabic and English. Written in Rust, with no web technology inside.
+
+![The editor, with every sound on its own track](docs/en-editor.webp)
 
 <div dir="rtl">
 
@@ -19,6 +33,24 @@ So I built it in Rust, and all of it is about performance. Most updates will be 
 
 بنيته بـ Rust، وأساسه كامل يتمحور على الأداء. أغلب التحديثات بتكون شكلية أو أداء بحت، وبس والله.
 
+![الصفحة الرئيسية: كل شاشة تحفظ آخر 5 دقايق](docs/ar-home.webp)
+
+## المزايا
+
+| المزية | وش تسوي |
+|---|---|
+| **آخر الدقايق** | يحفظ آخر 30 ثانية لين 10 دقايق من كل شاشة طول الوقت. صار شي حلو؟ اضغط F10 وينحفظ. |
+| **كل شاشة بملف** | ولها زرها، ولين 120 إطار بالثانية. الترميز H.264 أو HEVC أو AV1، ويسويه كرت الشاشة. |
+| **كل صوت بمسار** | اللعبة والمكالمة والموسيقى والمتصفح والمايك، كل واحد لحاله. |
+| **الاستديو** | كاميرا، نصوص تتحرك، صور، كيبورد وماوس، شخصيتك الـ3D، وأغنية Spotify. تطلع بالتسجيل بس. |
+| **إخفاء البرامج** | تختار برنامج، ويتغطى مكانه بكل التسجيلات. |
+| **المحرر** | قص، نصوص، صوت كل مسار لحاله، وتنقية المايك من الإزعاج. |
+| **التنبيهات** | كاس وصوت إذا انحفظ مقطع، وتقدر تحط أصواتك. |
+| **الألعاب** | تضيف ألعابك، ويشتغل الحفظ إذا فتحتها ويرتاح إذا سكرتها. |
+
+**كم ياخذ من الجهاز؟** وهو يحفظ شاشتين 1440p مع أربع مجموعات أصوات ومايك: حوالي 1.3% من المعالج، و0.5% من كرت الشاشة (3D) غير جزء ترميز الفيديو، و390 ميجا رام. القياس على Core i5-12400 وRTX 3070.
+
+**خصوصيتك:** بدون حساب، وما يرفع شي، وما يدخل داخل الألعاب. بس يسأل GitHub مرة باليوم إذا فيه نسخة جديدة، وتقدر تطفيه.
 
 ## التثبيت
 
@@ -28,6 +60,8 @@ So I built it in Rust, and all of it is about performance. Most updates will be 
 - للتحديث: البرنامج يدوّر على نسخة جديدة مرة باليوم ويسألك تحدّث أو لا (تقدر تطفيه من الإعدادات > عام). الإعدادات والمقاطع تبقى.
 - للإزالة: الإعدادات > التطبيقات > المسجل. المقاطع تبقى.
 
+## أزرار التسجيل
+
 | الزر | وش يسوي |
 |---|---|
 | F10 | يحفظ آخر الدقايق للشاشة الأولى |
@@ -36,11 +70,15 @@ So I built it in Rust, and all of it is about performance. Most updates will be 
 | Ctrl+F10 | يبدأ تسجيل الشاشة الأولى ويوقفه |
 | Ctrl+F9 | يبدأ تسجيل الشاشة الثانية ويوقفه |
 
+الشاشة الثالثة F7 والرابعة F6، وكلها تتغير من الإعدادات > الأزرار.
+
 ## الأصوات
 
 كل صوت بمسار لحاله داخل الملف: مسار فيه الكل، ومسار لكل مجموعة برامج، ومسار للمايك. من صفحة «الأصوات» تسحب أي برنامج للمجموعة اللي تبيها، وتضيف مجموعات (لين 6) وتسميها. البرامج اللي تعيد تشغيل صوت غيرها، مثل المكسرات، تنترك برا عشان ما يتكرر الصوت.
 
 ## الاستديو
+
+![الاستديو: نص وشخصية وكيبورد فوق الشاشة](docs/ar-studio.webp)
 
 لكل شاشة أشياء تطلع فوقها بالتسجيل بس: كاميرا، نص (ثابت أو متحرك)، صورة، كيبورد وماوس يبينون وش تضغط، وشخصية 3D، وأغنية Spotify. تسحبها لمكانها وتغير حجمها.
 
@@ -59,9 +97,13 @@ So I built it in Rust, and all of it is about performance. Most updates will be 
 
 ## الترميز
 
-H.264 وHEVC وAV1، من الإعدادات > الفيديو. يطلع لك اللي يدعمه كرتك بس (AV1 يحتاج مثلًا RTX 40 وفوق).
+يدعم H.264 وHEVC وAV1، من الإعدادات > الفيديو. يطلع لك اللي يدعمه كرتك بس (AV1 يحتاج مثلًا RTX 40 وفوق).
 
-## اختصارات المحرر
+## المحرر
+
+![المحرر: كل صوت بمسار لحاله](docs/ar-editor.webp)
+
+تقص، وتكتب فوق الفيديو، وتغير صوت كل مسار أو تكتمه، وتنقي المايك. الأصل ما ينلمس: التصدير يطلع لك ملف جديد. واختصاراته:
 
 | الزر | وش يسوي |
 |---|---|
@@ -101,6 +143,7 @@ src/             البرنامج
   ui/              النافذة وصفحاتها والرسم
   editor/          المحرر والتصدير
 installer/       برنامج التثبيت والإزالة
+docs/            صور هذي الصفحة
 assets/          الأيقونة ومعلومات النسخة
 vendor/ffmpeg/   ffmpeg اللي ينزل مع البرنامج للتصدير
 examples/        أدوات لقياس الأداء والتزامن
@@ -128,6 +171,6 @@ examples/        أدوات لقياس الأداء والتزامن
 
 البرنامج برخصة MIT، في ملف `LICENSE`.
 
-`ffmpeg` برنامج مستقل برخصة GPL v3. رخصته ورابط الكود حقه ينزلون مع البرنامج في `ffmpeg-LICENSE.txt` و `ffmpeg-README.txt`.
+برنامج `ffmpeg` مستقل برخصة GPL v3. رخصته ورابط الكود حقه ينزلون مع البرنامج في `ffmpeg-LICENSE.txt` و `ffmpeg-README.txt`.
 
 </div>
