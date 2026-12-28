@@ -1,0 +1,3 @@
+# The programs carry Microsoft's C runtime inside, so they start on computers that do not have it.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

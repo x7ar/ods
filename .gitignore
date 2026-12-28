@@ -1,0 +1,4 @@
+/target/
+/dist/
+/vendor/ffmpeg/ffmpeg.exe
+/graphify-out/

@@ -1,0 +1,393 @@
+//! Arabic is what the program is written in. For English, everything drawn is looked up here.
+use std::collections::HashMap;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+static ENGLISH: AtomicBool = AtomicBool::new(false);
+
+pub fn set(english: bool) {
+    ENGLISH.store(english, Relaxed);
+}
+
+pub fn english() -> bool {
+    ENGLISH.load(Relaxed)
+}
+
+/// The text in the chosen language. What is not in the table, such as names, stays as it is.
+pub fn tr(text: &str) -> &str {
+    static ALL: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| TABLE.iter().copied().collect());
+    if english() { ALL.get(text).copied().unwrap_or(text) } else { text }
+}
+
+/// `format!` in the chosen language: the Arabic text first, then the English one.
+macro_rules! say {
+    ($arabic:literal, $english:literal $(, $($rest:tt)*)?) => {
+        if $crate::lang::english() { format!($english $(, $($rest)*)?) } else { format!($arabic $(, $($rest)*)?) }
+    };
+}
+
+const TABLE: &[(&str, &str)] = &[
+    ("انحفظ المقطع", "Clip saved"),
+    ("صوت الحفظ", "Sound for a saved clip"),
+    ("اختر وبتسمعه.", "Choose one to hear it."),
+    ("تروفي", "Trophy"),
+    ("هادي", "Soft"),
+    ("التحديث", "Updates"),
+    ("نسختك", "Your version"),
+    ("دوّر على تحديث", "Look for an update"),
+    ("دوّر لحاله مرة باليوم", "Look once a day"),
+    ("يسأل GitHub بس، وما يحدّث إلا إذا وافقت.", "Only asks GitHub, and updates only if you agree."),
+    ("عندك آخر نسخة.", "You have the latest version."),
+    ("حدّث الحين", "Update now"),
+    ("لا، شكرًا", "No, thanks"),
+    ("يثبت التحديث، والبرنامج بيفتح لحاله.", "Installing the update. The program will open by itself."),
+    ("فيه تسجيل أو تصدير شغال. خله يخلص وبعدها حدّث.", "Something is being recorded or exported. Update once it is done."),
+    ("ما قدرت أوصل لـ GitHub. تأكد من الإنترنت.", "GitHub could not be reached. Check your internet."),
+    ("الملف وصل ناقص أو متغير. حاول مرة ثانية.", "The file arrived incomplete or changed. Try again."),
+    ("المسجل", "Recorder"),
+    ("التسجيل مو موجود", "The recording is gone"),
+    ("اكتب هنا", "Type here"),
+    ("اللعبة والنظام", "Game and system"),
+    ("المكالمة", "Call"),
+    ("المايك", "Microphone"),
+    ("الصوت", "Sound"),
+    ("فيه فيديو يتصدّر الحين. انتظره يخلص.", "A video is being exported. Wait until it is done."),
+    ("التسجيل مو موجود.", "The recording is gone."),
+    ("الملف مو فيديو أعرفه", "This is not a video I know"),
+    ("كل المقاطع محذوفة. رجّع مقطع واحد على الأقل.", "Every part is deleted. Bring back at least one."),
+    ("حرّك المؤشر لنص المقطع، وبعدها قسّم.", "Move the playhead into a part, then cut."),
+    ("كذا ما يبقى شي من الفيديو. حرّك المؤشر أول.", "Nothing of the video would be left. Move the playhead first."),
+    ("اختر مقطع من الشريط أول.", "Choose a part on the timeline first."),
+    ("انتظر تنقية الصوت تخلص، وبعدها صدّر.", "Wait until the sound is cleaned, then export."),
+    ("المقاطع", "Clips"),
+    ("صدّر الفيديو", "Export video"),
+    ("أعد", "Redo"),
+    ("تراجع", "Undo"),
+    ("رجّع الأصل", "Reset all"),
+    ("النص", "Text"),
+    ("الحجم", "Size"),
+    ("خلفية", "Background"),
+    (
+        "اسحبه فوق الفيديو لتغيير مكانه، ومدّه في الشريط لتغيير وقته.",
+        "Drag it on the video to move it, and stretch it on the timeline to change its time.",
+    ),
+    ("رجّعه", "Restore"),
+    ("احذف", "Delete"),
+    ("قص", "Cut"),
+    ("ابدأ هنا", "Start here"),
+    ("وقّف هنا", "End here"),
+    ("أضف نص", "Add text"),
+    ("محذوف", "Deleted"),
+    ("الفيديو", "Video"),
+    ("اسحب الأطراف الملونة للقص", "Drag the coloured ends to trim"),
+    ("النصوص", "Texts"),
+    ("لحظة", "Wait"),
+    ("نقّي", "Clean"),
+    ("الفيديو جاهز", "The video is ready"),
+    ("شغّله", "Play it"),
+    ("وين الملف", "Show the file"),
+    ("إغلاق", "Close"),
+    ("جاري التصدير", "Exporting"),
+    ("إلغاء", "Cancel"),
+    ("ما قدرت أعرض الفيديو في المعاينة.", "The video cannot be shown in the preview."),
+    (
+        "آخر الدقايق يشتغل وقت الألعاب بس. تقدر تخليه دايم من الإعدادات.",
+        "Replay only works during games. You can keep it always on in the settings.",
+    ),
+    ("حفظ آخر الدقايق مطفي. شغّله من الصفحة الرئيسية.", "Replay is off. Turn it on from the home page."),
+    ("ما قدرت أحذف التسجيل، ممكن إنه مفتوح في برنامج ثاني.", "The recording could not be deleted. Another program may have it open."),
+    ("المسجل جاهز", "Recorder is ready"),
+    ("افتح المسجل", "Open Recorder"),
+    ("أوقف", "Stop"),
+    ("سجّل", "Record"),
+    ("، الأساسية", ", main"),
+    ("افتح مجلد التسجيلات", "Open the recordings folder"),
+    ("خروج", "Exit"),
+    ("الكل", "All"),
+    ("خطأ داخلي", "Internal error"),
+    ("ما فيه شي محفوظ للحين", "Nothing is kept yet"),
+    (
+        "هذا الزر ما ينفع لحاله. استخدم F1 إلى F11، أو حرف مع Ctrl أو Alt.",
+        "This key does not work alone. Use F1 to F11, or a letter with Ctrl or Alt.",
+    ),
+    ("اليوم", "Today"),
+    ("ص", "AM"),
+    ("م", "PM"),
+    ("ما يصور شي", "Not capturing"),
+    ("يسجل الآن", "Recording"),
+    ("يسجل الشاشات", "Recording screens"),
+    ("الرئيسية", "Home"),
+    ("الأصوات", "Sounds"),
+    ("الاستديو", "Studio"),
+    ("الألعاب", "Games"),
+    ("الإعدادات", "Settings"),
+    ("محفوظة دايم. صار شي حلو؟ احفظه بعد ما يصير.", "Always kept. Something great happened? Save it afterwards."),
+    ("يشتغل وقت الألعاب، وما أضفت لعبة للحين.", "Works during games, and you have not added a game yet."),
+    ("يشتغل لحاله أول ما تفتح لعبة من ألعابك.", "Starts by itself when you open one of your games."),
+    ("الحفظ مطفي الحين.", "Replay is off right now."),
+    ("شغّله دايم", "Keep it always on"),
+    ("شغّل الحفظ", "Turn on replay"),
+    ("شغّله، وأي وقت تضغط الزر ينحفظ لك اللي فات.", "Turn it on, and the key saves what just happened at any time."),
+    ("30 ثانية", "30 sec"),
+    ("دقيقة", "1 min"),
+    ("دقيقتين", "2 min"),
+    ("5 دقايق", "5 min"),
+    ("10 دقايق", "10 min"),
+    ("احفظ اللي فات", "Save replay"),
+    ("احفظ كل الشاشات", "Save all screens"),
+    ("أوقف كل الشاشات", "Stop all screens"),
+    ("سجّل كل الشاشات", "Record all screens"),
+    ("الأساسية", "Main"),
+    ("آخر الدقايق", "Replay"),
+    ("آخر المقاطع", "Latest clips"),
+    ("كل المقاطع", "All clips"),
+    ("المجلد", "Folder"),
+    ("تسجيلات", "Recordings"),
+    ("معدّلة", "Edited"),
+    ("ما فيه مقاطع هنا للحين", "No clips here yet"),
+    ("اضغط زر الحفظ في الرئيسية", "Press the save button on the home page"),
+    ("معدّل", "Edited"),
+    ("انقله للسلة", "Move to bin"),
+    ("لا", "No"),
+    ("عدّل", "Edit"),
+    ("ألعابك", "Your games"),
+    (
+        "أضف ألعابك مرة وحدة، والبرنامج يعرف متى تفتحها ومتى تقفلها.",
+        "Add your games once, and the program knows when you open and close them.",
+    ),
+    ("أضف لعبة", "Add a game"),
+    ("افتح اللعبة أول، وبتطلع لك هنا.", "Open the game first, and it appears here."),
+    ("وقت اللعب", "While playing"),
+    ("آخر الدقايق وقت اللعب فقط", "Replay only while playing"),
+    ("يوقف الحفظ إذا ما فيه لعبة، ويرتاح الكرت.", "Pauses replay without a game, which gives the graphics card a rest."),
+    ("شغالة الحين", "Running now"),
+    ("الأزرار", "Keys"),
+    ("فوق اللعبة", "Over the game"),
+    ("عام", "General"),
+    ("متى يحفظ", "When to keep it"),
+    ("التشغيل", "Mode"),
+    ("وقت الألعاب يعتمد على قائمة ألعابك.", "During games depends on your list of games."),
+    ("دايم", "Always"),
+    ("وقت الألعاب", "In games"),
+    ("مطفي", "Off"),
+    ("الشاشات", "Screens"),
+    ("كل شاشة تنحفظ بملف لحالها.", "Every screen is saved to its own file."),
+    ("كم يحفظ", "How much to keep"),
+    ("وين ينحفظ المؤقت", "Where it is kept meanwhile"),
+    ("مكان الدقايق الأخيرة", "Place of the last minutes"),
+    ("الرام: ما يكتب على القرص، بس ياخذ من ذاكرة جهازك.", "Memory: nothing is written to the disk, but it uses your RAM."),
+    ("القرص: ينكتب ويتمسح أول بأول، وما ياخذ رام.", "Disk: written and erased as it goes, without using RAM."),
+    ("القرص", "Disk"),
+    ("الرام", "Memory"),
+    ("السلاسة (إطار بالثانية)", "Smoothness (frames per second)"),
+    ("60 أنعم لشاشة اللعبة، و30 يكفي لباقي الشاشات.", "60 is smoother for the game, 30 is enough for other screens."),
+    ("الصورة", "Picture"),
+    ("الترميز", "Format"),
+    ("HEVC وAV1 ملفاتها أصغر، وH.264 يشتغل بكل مكان.", "HEVC and AV1 make smaller files, H.264 plays everywhere."),
+    ("كرت الشاشة حقك ما يدعم هذا الترميز.", "Your graphics card does not support this format."),
+    ("الوضوح", "Quality"),
+    ("أعلى يعني أوضح، وملف أكبر.", "Higher is clearer and makes larger files."),
+    ("حجم الصورة", "Picture size"),
+    ("الأصغر أخف ويصغّر الملف.", "Smaller is lighter and makes smaller files."),
+    ("نفس الشاشة", "Same"),
+    ("صوّر مؤشر الماوس", "Record the mouse pointer"),
+    ("الحفظ", "Saving"),
+    ("مكان المقاطع", "Where clips go"),
+    ("غيّره", "Change"),
+    ("محجوز من برنامج ثاني، اختر غيره.", "Another program uses it, choose another one."),
+    ("اضغط الزر الجديد…", "Press the new key…"),
+    ("بدون", "None"),
+    ("كل الشاشات مرة وحدة", "All screens at once"),
+    ("ابدأ التسجيل ووقفه", "Start and stop recording"),
+    (
+        "اضغط على الزر وبعدها اضغط الجديد، ومعه Ctrl أو Alt أو Shift إذا تبي. Esc يتراجع، وBackspace يشيل الزر.",
+        "Click a key, then press the new one, with Ctrl, Alt or Shift if you like. Esc cancels, Backspace removes the key.",
+    ),
+    ("الشكل", "Look"),
+    ("اللغة", "Language"),
+    ("المظهر", "Theme"),
+    ("داكن", "Dark"),
+    ("فاتح", "Light"),
+    ("اللون", "Colour"),
+    ("التنبيهات", "Sounds of the program"),
+    ("أصوات التنبيه", "Sounds"),
+    ("إذا بدأ التسجيل أو وقف أو انحفظ مقطع.", "When a recording starts or stops, or a clip is saved."),
+    ("مستوى الصوت", "Volume"),
+    ("حرّكه وبتسمعه.", "Move it to hear it."),
+    ("افتح مع ويندوز", "Start with Windows"),
+    ("يشتغل بهدوء جنب الساعة بدون هذي النافذة.", "Runs quietly beside the clock, without this window."),
+    ("حالة التسجيل فوق اللعبة", "Status over the game"),
+    ("خط رفيع بطرف الشاشة", "Thin strip at the screen edge"),
+    (
+        "المايك، ونقطة لكل شاشة: حمراء إذا تسجل. ما يظهر في الفيديو.",
+        "Microphone, and a dot per screen: red while recording. Not in the video.",
+    ),
+    ("مكانه", "Place"),
+    ("على الشاشة الأساسية.", "On the main screen."),
+    ("فوق يمين", "Top right"),
+    ("فوق يسار", "Top left"),
+    ("تحت يمين", "Bottom right"),
+    ("تحت يسار", "Bottom left"),
+    ("تنبيه إذا انحفظ مقطع", "Note when a clip is saved"),
+    ("يطلع ثواني، وما يظهر في الفيديو.", "Shows for seconds. Not in the video."),
+    ("متى يخضر المايك", "When the microphone turns green"),
+    (
+        "اسحب الخط: إذا علا صوتك عليه يصير المايك أخضر. ما يغير التسجيل.",
+        "Drag the line: a voice louder than it turns the microphone green. The recording stays the same.",
+    ),
+    ("تكلم وشوف وين يوصل صوتك.", "Speak and see how far your voice goes."),
+    ("يتحرك وقت ما البرنامج يحفظ أو يسجل والمايك شغال.", "Moves while the program keeps or records with the microphone on."),
+    (
+        "كل مجموعة تنحفظ بمسار لحالها. اسحب البرنامج للمجموعة اللي تبيها، أو اضغطه وبعدها اضغط المجموعة.",
+        "Every group gets its own track. Drag a program to a group, or click it and then the group.",
+    ),
+    (
+        "انحذفت المجموعة، وبرامجها رجعت للمجموعة الأولى. آخر الدقايق يبدأ من جديد.",
+        "The group is gone and its programs are in the first one again. Replay starts over.",
+    ),
+    ("ما ينسجل", "Not recorded"),
+    ("وأي برنامج ما حددت له مجموعة", "And every program without a group"),
+    ("اسحب لها برنامج", "Drag a program here"),
+    ("برامج المكسر اللي تعيد صوت غيرها، وأي برنامج تحطه", "Mixers that repeat other sounds, and what you put here"),
+    ("عشان ما ينعاد الصوت أو يختلط", "So no sound is recorded twice"),
+    ("مجموعة جديدة", "New group"),
+    ("انضافت مجموعة بمسار جديد. آخر الدقايق يبدأ من جديد.", "Added a group with its own track. Replay starts over."),
+    ("صوتك بمسار لحاله، تقدر تكتمه أو تنقّيه بالمحرر.", "Your voice has its own track, to mute or clean in the editor."),
+    ("صوتك بالأذنين سوا، حتى لو المايك يعطي جهة وحدة.", "Your voice in both ears, even if the microphone fills only one."),
+    ("يمين ويسار مثل ما يجي من المايك.", "Left and right as the microphone sends them."),
+    ("ياخذ القناة اليسار بس، ويحطها بالأذنين.", "Takes only the left channel, for both ears."),
+    ("ياخذ القناة اليمين بس، ويحطها بالأذنين.", "Takes only the right channel, for both ears."),
+    ("وضع المايك", "Microphone mode"),
+    ("يسار", "Left"),
+    ("يمين", "Right"),
+    ("أي مايك", "Which microphone"),
+    ("نفس مايك ويندوز", "Same as Windows"),
+    ("كاميرا", "Camera"),
+    ("نص", "Text"),
+    ("صورة", "Picture"),
+    ("كيبورد وماوس", "Keys and mouse"),
+    ("شخصية 3D", "3D character"),
+    (
+        "أضف اللي تبي فوق الشاشة، واسحبه لمكانه. يطلع بالتسجيل بس، وما تشوفه وأنت تلعب.",
+        "Put things over the screen and drag them into place. They are only in the recording, not in your way.",
+    ),
+    ("برامج مخفية", "Hidden programs"),
+    (
+        "ما تظهر بأي تسجيل: مكانها يتغطى بلون غامق، حتى وأنت تحركها أو تبدل بين البرامج.",
+        "No recording shows them: a dark box covers their place, also while you move them or switch programs.",
+    ),
+    ("اخفِ برنامج", "Hide a program"),
+    ("افتح البرنامج أول، وبيطلع لك هنا.", "Open the program first, and it appears here."),
+    ("الشاشة فاضية. أضف لها من الأزرار اللي تحت.", "Nothing here yet. Add something with the buttons below."),
+    ("دائرة", "Circle"),
+    ("عريضة", "Wide"),
+    ("مربع", "Square"),
+    ("بحدود", "Outline"),
+    ("بخلفية", "Box"),
+    ("سادة", "Plain"),
+    ("كيبورد", "Keyboard"),
+    ("ماوس", "Mouse"),
+    ("آخر زر", "Last keys"),
+    ("قطة", "Cat"),
+    ("دب", "Bear"),
+    ("أرنب", "Rabbit"),
+    ("روبوت", "Robot"),
+    ("انتبه: يبين كل زر تضغطه، حتى وأنت تكتب كلمة السر.", "Careful: it shows every key you press, passwords too."),
+    ("ثابت", "Still"),
+    ("نبض", "Pulse"),
+    ("كتابة", "Typing"),
+    ("السرعة", "Speed"),
+    ("اعكسها مثل المرايا", "Mirror it"),
+    ("ما فيه كاميرا", "No camera"),
+    ("اختر صورة ثانية", "Choose another picture"),
+    ("اللعبة والباقي", "Game and the rest"),
+    ("المكالمات", "Calls"),
+    ("الموسيقى", "Music"),
+    ("المتصفح", "Browser"),
+    ("المسجل يحتاج ويندوز 11.", "Recorder needs Windows 11."),
+    (
+        "ويندوز ناقصه Media Feature Pack. ثبته من الإعدادات > النظام > الميزات الاختيارية، وبعدها حاول مرة ثانية.",
+        "Windows is missing the Media Feature Pack. Install it from Settings > System > Optional features, then try again.",
+    ),
+    (
+        "المسجل شغال الحين. سكّره من أيقونته جنب الساعة وحاول مرة ثانية.",
+        "Recorder is running. Close it from its icon beside the clock and try again.",
+    ),
+    ("ملف التثبيت ناقص. نزّله من جديد.", "The installer is incomplete. Download it again."),
+    ("المسار لازم يكون كامل، مثل D:\\Recorder", "The path must be complete, such as D:\\Recorder"),
+    ("المسجل مو موجود في هذا المجلد.", "Recorder is not in this folder."),
+    ("غيّر", "Change"),
+    ("إزالة المسجل", "Remove Recorder"),
+    ("تثبيت المسجل", "Install Recorder"),
+    (
+        "يحفظ آخر الدقايق من لعبك، ويسجل كل شاشة بملف لحالها.",
+        "Keeps the last minutes of your game and records every screen to its own file.",
+    ),
+    (
+        "ينحذف البرنامج وإعداداته، والتعديلات اللي ما صدّرتها من المحرر. مقاطعك وتسجيلاتك تبقى مكانها.",
+        "This removes the program, its settings and edits you have not exported. Your clips and recordings stay.",
+    ),
+    ("احذف المسجل", "Remove Recorder"),
+    ("مكان البرنامج", "Where the program goes"),
+    ("يشتغل لحاله أول ما يشتغل الجهاز", "Start with the computer"),
+    ("أيقونة على سطح المكتب", "Icon on the desktop"),
+    (
+        "أول ما يشتغل يبدأ يحفظ آخر 5 دقايق من شاشاتك وصوت الجهاز والمايك. كل هذا على جهازك، وتقدر تغيّره من الإعدادات.",
+        "Once started, it keeps the last 5 minutes of your screens, sound and microphone. All of it stays on your computer, and you can change it in the settings.",
+    ),
+    ("ثبّت", "Install"),
+    ("ينحذف...", "Removing..."),
+    ("يتثبت...", "Installing..."),
+    ("انحذف المسجل. مقاطعك باقية مكانها.", "Recorder is gone. Your clips are where they were."),
+    (
+        "تثبّت. تلقاه في قائمة ابدأ باسم \"المسجل\"، وأيقونته تصير جنب الساعة وهو شغال.",
+        "Installed. You find Recorder in the Start menu, and its icon beside the clock while it runs.",
+    ),
+    ("سكّر", "Close"),
+    ("شغّل المسجل", "Start Recorder"),
+    ("حاول مرة ثانية", "Try again"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The texts between quotes in some code, without its comments and tests.
+    fn texts(code: &str) -> Vec<String> {
+        let code = code.split("#[cfg(test)]").next().unwrap();
+        let mut out = vec![];
+        for line in code.lines().filter(|l| !l.trim_start().starts_with("//")) {
+            // Both languages are in the same place there, one after the other.
+            let line = line.split("say!(").next().unwrap().replace("\\\"", "\u{1}");
+            out.extend(line.split('"').skip(1).step_by(2).map(|t| t.replace('\u{1}', "\"").replace(r"\\", r"\")));
+        }
+        out
+    }
+
+    #[test]
+    fn everything_has_an_english_text() {
+        let files = [
+            include_str!("ui/mod.rs"),
+            include_str!("ui/pages.rs"),
+            include_str!("ui/sounds.rs"),
+            include_str!("ui/studio.rs"),
+            include_str!("editor/page.rs"),
+            include_str!("editor/player.rs"),
+            include_str!("editor/export.rs"),
+            include_str!("record/store.rs"),
+            include_str!("record/capture.rs"),
+            include_str!("main.rs"),
+            include_str!("update.rs"),
+            include_str!("ui/note.rs"),
+            include_str!("../installer/src/steps.rs"),
+            include_str!("../installer/src/window.rs"),
+        ];
+        let arabic = |t: &String| t.chars().any(|c| matches!(c, '\u{621}'..='\u{64a}'));
+        // Parts of longer Arabic texts, and the language's own name.
+        let fine = |t: &String| t.contains('{') || ["مكالم", "العربية", " و", "آخر دقيقة", "آخر دقيقتين"].contains(&t.as_str());
+        let missing: Vec<String> = files.iter().flat_map(|f| texts(f)).filter(arabic).filter(|t| !fine(t)).collect();
+        let missing: Vec<_> = missing.iter().filter(|t| !TABLE.iter().any(|r| r.0 == t.as_str())).collect();
+        assert!(missing.is_empty(), "{missing:#?}");
+        assert!(["آخر دقيقة", "x"].iter().all(|t| tr(t) == *t));
+    }
+}
