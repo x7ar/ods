@@ -28,6 +28,9 @@ macro_rules! say {
 
 const TABLE: &[(&str, &str)] = &[
     ("انحفظ المقطع!", "Clip saved!"),
+    ("اللعبة ما تتسجل!", "Game not recorded!"),
+    ("حوّلها إلى Borderless", "Switch to Borderless"),
+    ("اللعبة", "The game"),
     ("التنبيهات", "Alerts"),
     ("الإشعار", "The note"),
     ("شكله وصوته", "How it looks and sounds"),

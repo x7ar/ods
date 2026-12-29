@@ -19,7 +19,7 @@ use lang::tr;
 use record::audio::{self, now};
 use record::capture::Capture;
 use record::mp4;
-use record::screens::screens;
+use record::screens::{screens, taken_over};
 use record::store::{self, Event};
 use std::io::Write;
 use std::path::PathBuf;
@@ -54,6 +54,9 @@ const WM_EVENT: u32 = WM_APP + 5;
 const WM_UPDATE: u32 = WM_APP + 6;
 /// How often to look for games, in milliseconds.
 const GAME_CHECK: u32 = 2000;
+/// A screen that wakes or changes its mode cannot be captured for a moment. After this many failures
+/// in a row it is something else: the user hears of it, and the next tries take their time.
+const TRIES: u32 = 6;
 pub const SETTINGS: &str = "recorder.ini";
 const MENU_FOLDER: usize = 100;
 const MENU_WINDOW: usize = 101;
@@ -75,6 +78,10 @@ pub struct App {
     pub game: Option<String>,
     /// What was played lately, on which screen.
     played: games::Games,
+    /// A game that cannot be captured.
+    missing: games::Missing,
+    /// Names given to files that may not be there yet.
+    given: Vec<PathBuf>,
     /// Hotkeys another program already owns.
     pub taken: Vec<Key>,
     /// A newer version that the user has not answered yet.
@@ -93,6 +100,8 @@ pub struct App {
     dark: bool,
     /// Do not start captures by ourselves before this time, after one failed.
     paused: Option<i64>,
+    /// How many captures failed in a row.
+    failed: u32,
     idle: HICON,
     keeping: HICON,
     active: HICON,
@@ -232,12 +241,15 @@ impl App {
     }
 
     /// `ago` is how many seconds back a game still counts.
-    fn new_file(&self, index: usize, kind: &str, ago: u32) -> PathBuf {
+    fn new_file(&mut self, index: usize, kind: &str, ago: u32) -> PathBuf {
         let game = self.played.on(index, ago).map_or(String::new(), |g| format!("{g}_"));
         let name = format!("{game}{}_screen{}{kind}", stamp(), index + 1);
         let free = |n: &u32| self.cfg.folder.join(if *n == 1 { format!("{name}.mp4") } else { format!("{name}-{n}.mp4") });
-        // Two saves can fall into the same second.
-        (1..).map(|n| free(&n)).find(|p| !p.exists() && !p.with_extension("part").exists()).unwrap()
+        // Two saves can fall into the same second, before the first has begun its file.
+        self.given.retain(|p| !p.exists());
+        let path = (1..).map(|n| free(&n)).find(|p| !p.exists() && !self.given.contains(p)).unwrap();
+        self.given.push(path.clone());
+        path
     }
 
     fn event(&mut self, hwnd: HWND, event: Event) {
@@ -268,6 +280,39 @@ impl App {
                 self.notify(hwnd, &say!("ما انحفظ المقطع: {e}", "The clip was not saved: {e}"));
             }
             Event::Trouble(e) => self.notify(hwnd, &e),
+        }
+    }
+
+    /// Notices a game that no capture can see, so that the player learns of it before the clip shows it.
+    fn check_missing(&mut self, hwnd: HWND) {
+        let full = unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN);
+        let list = if full { screens() } else { vec![] };
+        let on = |i: usize| self.captures.get(i).is_some_and(Option::is_some);
+        let game = list.iter().enumerate().find(|(i, s)| on(*i) && taken_over(s)).map(|(i, s)| {
+            // Not the window in front: that can be on another screen.
+            let middle = POINT { x: (s.rect.left + s.rect.right) / 2, y: (s.rect.top + s.rect.bottom) / 2 };
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(WindowFromPoint(middle), Some(&mut pid)) };
+            (pid, self.played.on(i, 60).unwrap_or(tr("اللعبة")).to_string())
+        });
+        match self.missing.look(game) {
+            Some(games::Tell::Sound(name)) => {
+                log(&format!("{name} has its screen to itself (exclusive full screen): it is missing from the picture"));
+                self.chime(When::Error);
+            }
+            Some(games::Tell::Words(name)) => {
+                self.notify(
+                    hwnd,
+                    &say!(
+                        "{name} ما تطلع بالتسجيل، لأنها ماسكة الشاشة لحالها. من إعدادات اللعبة حوّل Fullscreen إلى Borderless.",
+                        "{name} is missing from the recording: it takes the screen for itself. In its settings, change Fullscreen to Borderless."
+                    ),
+                );
+                if self.cfg.notes {
+                    note::show(note::MISSING, tr("حوّلها إلى Borderless").to_string(), &self.cfg);
+                }
+            }
+            None => {}
         }
     }
 
@@ -349,7 +394,7 @@ impl App {
         if old.games != self.cfg.games {
             self.game = running_game(&audio::processes(), &self.cfg.games);
         }
-        self.paused = None;
+        (self.paused, self.failed) = (None, 0);
         self.follow(hwnd);
     }
 
@@ -409,9 +454,10 @@ impl App {
     fn ended(&mut self, hwnd: HWND, index: usize) {
         let Some(c) = self.captures[index].take() else { return };
         let (recording, started) = (c.recording.is_some(), c.started);
-        // Failing right away means trying again at once would not help.
         let lasted = now() - started > 50_000_000;
-        if let Err(e) = c.join() {
+        let result = c.join();
+        self.failed = if result.is_err() && !lasted { self.failed + 1 } else { 0 };
+        if let Err(e) = result {
             log(&format!("screen {}: {e}", index + 1));
             if lasted && recording {
                 // Windows interrupted the capture: go on in a new file.
@@ -419,7 +465,10 @@ impl App {
                 return self.tray(hwnd, NIM_MODIFY, None);
             }
             if !lasted {
-                self.paused = Some(now() + 300_000_000);
+                // Trying again at once would not help.
+                self.paused = Some(now() + if self.failed < TRIES { 10_000_000 } else { 300_000_000 });
+            }
+            if self.failed == TRIES || !lasted && recording {
                 self.notify(hwnd, &say!("توقف تصوير الشاشة {}: {e}", "Capturing screen {} stopped: {e}", index + 1));
             }
         }
@@ -730,6 +779,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             WM_TIMER => {
                 app.check_games(hwnd);
                 app.played.look(&app.cfg.route, &app.cfg.games);
+                app.check_missing(hwnd);
                 studio::tape::keep(app.captures.iter().flatten().filter_map(|c| c.recording).min(), app.cfg.replay_seconds);
                 if app.cfg.updates && now() > app.next_look {
                     app.look(hwnd, false);
@@ -842,8 +892,11 @@ fn main() -> Result<()> {
             saved: vec![],
             dark: false,
             paused: None,
+            failed: 0,
             game: None,
             played: Default::default(),
+            missing: Default::default(),
+            given: vec![],
             taken: vec![],
             update: None,
             updating: false,

@@ -23,6 +23,31 @@ pub fn raise_gpu_priority() {
     }
 }
 
+/// Whether a program has this screen to itself, past everything else Windows shows. No capture from
+/// outside gets its picture then, neither this one nor desktop duplication: only what lies behind it.
+pub fn taken_over(screen: &Screen) -> bool {
+    // Windows' optimised full screen calls itself exclusive as well, but can be captured.
+    const TAKEN: NTSTATUS = NTSTATUS(0xC01E0006_u32 as i32); // STATUS_GRAPHICS_PRESENT_OCCLUDED
+    unsafe {
+        let mut i = MONITORINFOEXW::default();
+        i.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if !GetMonitorInfoW(HMONITOR(screen.monitor as _), &mut i.monitorInfo).as_bool() {
+            return false;
+        }
+        let dc = CreateDCW(None, PCWSTR(i.szDevice.as_ptr()), None, None);
+        let mut a = D3DKMT_OPENADAPTERFROMHDC { hDc: dc, ..Default::default() };
+        let opened = D3DKMTOpenAdapterFromHdc(&mut a);
+        let _ = DeleteDC(dc);
+        if opened.is_err() {
+            return false;
+        }
+        let owner = D3DKMT_CHECKVIDPNEXCLUSIVEOWNERSHIP { hAdapter: a.hAdapter, VidPnSourceId: a.VidPnSourceId };
+        let taken = D3DKMTCheckVidPnExclusiveOwnership(&owner) == TAKEN;
+        let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: a.hAdapter });
+        taken
+    }
+}
+
 /// Screens in hotkey order: the primary one first, then left to right.
 pub fn screens() -> Vec<Screen> {
     unsafe extern "system" fn add(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {

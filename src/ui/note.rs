@@ -24,6 +24,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
 pub const SAVED: &str = "انحفظ المقطع!";
 pub const STARTED: &str = "بدأ التسجيل";
 pub const STOPPED: &str = "انتهى التسجيل";
+pub const MISSING: &str = "اللعبة ما تتسجل!";
 
 /// The looks a note can have, with their sizes.
 pub const LOOKS: [(&str, (f32, f32)); 5] =
@@ -92,9 +93,10 @@ impl Note {
         };
         let logo = || bitmap((64, 64, logo(64)));
         let (dark, white, soft) = (fade(rgb(0x14151b), 0.96), rgb(0xf5f5f8), rgb(0xa9acb8));
-        // A clip that was saved gets a tick, a recording its dot.
+        // A clip that was saved gets a tick, a warning its triangle, a recording its dot.
         let sign = |r: Rect, size: f32, ink: Color| match self.title {
             SAVED => c.icon(r, '\u{e73e}', size, ink),
+            MISSING => c.icon(r, '\u{e7ba}', size, ink),
             _ => c.circle(r.x + r.w / 2.0, r.y + r.h / 2.0, size * 0.36, if self.title == STARTED { rgb(0xe5484d) } else { ink }),
         };
         c.words.set(true);
@@ -102,18 +104,24 @@ impl Note {
         let mut r = Rect::new(0.0, 0.0, w, h);
         match self.look {
             0 => {
-                let cup = cup();
+                let warning = self.title == MISSING;
+                let cup = if warning { None } else { cup() };
                 c.shade(r, 3.0, rgb(0xf4f5f8), rgb(0xd6d8df));
                 r = r.pad(8.0, 8.0);
-                let sign = r.left(60.0);
-                c.fill(sign, 2.0, rgb(0x0c0d12));
-                picture(sign.pad(3.0, 3.0), &cup);
+                let badge = r.left(60.0);
+                c.fill(badge, 2.0, rgb(0x0c0d12));
+                picture(badge.pad(3.0, 3.0), &cup);
+                if warning {
+                    sign(badge, 30.0, rgb(0xffb547));
+                }
                 r.left(14.0);
                 picture(r.right(48.0).middle(40.0, 40.0), &logo());
                 let mut line = r.pad(0.0, 3.0);
                 c.text(line.top(30.0), self.title, font(20.0), Side::Left, rgb(0x15161b));
-                picture(line.left(22.0).middle(22.0, 22.0), &cup);
-                line.left(6.0);
+                if !warning {
+                    picture(line.left(22.0).middle(22.0, 22.0), &cup);
+                    line.left(6.0);
+                }
                 c.text(line, &self.what, font(15.0), Side::Left, rgb(0x2b2d36));
             }
             1 => {

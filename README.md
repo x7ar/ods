@@ -23,6 +23,8 @@ So I built it in Rust, and all of it is about performance. Most updates will be 
 
 **How light is it?** Keeping two 1440p screens with four groups of sounds and a microphone took about 1.3% of the processor and 0.5% of the graphics card's 3D part, besides its video encoder, and about 390 MB of memory (Core i5-12400, RTX 3070).
 
+**The clip shows what is behind the game, but not the game?** The game takes the screen for itself, and then no recorder can see it from outside. Change Fullscreen to Borderless in the game's settings, or turn off "Disable fullscreen optimizations" in the properties of its `.exe`. The program tells you when this happens.
+
 **Private:** no account, nothing is uploaded and nothing is put into your games. The program only asks GitHub once a day whether there is a new version, and you can turn that off.
 
 Arabic and English. Written in Rust, with no web technology inside.
@@ -53,6 +55,8 @@ Arabic and English. Written in Rust, with no web technology inside.
 | **الألعاب** | المقطع ينحفظ باسم اللعبة، وتقدر تعرض مقاطع لعبة وحدة. وتضيف ألعابك، ويشتغل الحفظ إذا فتحتها ويرتاح إذا سكرتها. |
 
 **كم ياخذ من الجهاز؟** وهو يحفظ شاشتين 1440p مع أربع مجموعات أصوات ومايك: حوالي 1.3% من المعالج، و0.5% من كرت الشاشة (3D) غير جزء ترميز الفيديو، و390 ميجا رام. القياس على Core i5-12400 وRTX 3070.
+
+**المقطع فيه اللي ورا اللعبة، واللعبة نفسها لا؟** اللعبة ماسكة الشاشة لحالها، ووقتها ما يقدر أي برنامج يصورها من برا. حوّل Fullscreen إلى Borderless من إعدادات اللعبة، أو شيل الصح من «Disable fullscreen optimizations» في خصائص ملف اللعبة. والبرنامج ينبهك إذا صار هالشي.
 
 **خصوصيتك:** بدون حساب، وما يرفع شي، وما يدخل داخل الألعاب. بس يسأل GitHub مرة باليوم إذا فيه نسخة جديدة، وتقدر تطفيه.
 

@@ -70,6 +70,41 @@ impl Games {
     }
 }
 
+/// Tells the player about a game whose picture cannot be captured. While it fills the screen nothing
+/// can be shown over it, so there is a sound first, and the words come once it is out of the way.
+#[derive(Default)]
+pub struct Missing {
+    /// How many looks in a row found it.
+    looks: u32,
+    /// The process that was told about already.
+    told: u32,
+    owed: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Tell {
+    Sound(String),
+    Words(String),
+}
+
+impl Missing {
+    /// `game` is the process and the name of what has a recorded screen to itself now.
+    pub fn look(&mut self, game: Option<(u32, String)>) -> Option<Tell> {
+        let Some((pid, name)) = game else {
+            self.looks = 0;
+            return self.owed.take().map(Tell::Words);
+        };
+        self.looks += 1;
+        // Some games only pass through this mode as they start.
+        if self.looks != 2 || pid == self.told {
+            return None;
+        }
+        self.told = pid;
+        self.owed = Some(name.clone());
+        Some(Tell::Sound(name))
+    }
+}
+
 /// A game's name as it can stand in a file name. It has no `_`, which ends it there.
 fn name(title: &str, exe: &str) -> String {
     let clean = |t: &str| {
@@ -108,6 +143,16 @@ mod tests {
             assert_eq!(of(&format!("{game}_2026-12-28_20-15-00_screen1_replay_edit2.mp4")), Some(game.as_str()));
         }
         assert_eq!([of("2026-12-28_20-15-00_screen1.mp4"), of("holiday_in_the_sun.mp4"), of("x.mp4")], [None; 3]);
+    }
+
+    #[test]
+    fn missing_games_are_told_once() {
+        let (mut m, game) = (Missing::default(), |pid| Some((pid, "A".to_string())));
+        assert_eq!((m.look(game(1)), m.look(None)), (None, None)); // only passing through
+        assert_eq!((m.look(game(1)), m.look(game(1)), m.look(game(1))), (None, Some(Tell::Sound("A".into())), None));
+        assert_eq!((m.look(None), m.look(None)), (Some(Tell::Words("A".into())), None));
+        assert_eq!((m.look(game(1)), m.look(game(1)), m.look(None)), (None, None, None)); // the same game again
+        assert_eq!((m.look(game(2)), m.look(game(2))), (None, Some(Tell::Sound("A".into())))); // started anew
     }
 
     #[test]
