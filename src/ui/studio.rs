@@ -4,9 +4,9 @@ use crate::lang;
 use crate::studio::hide::Watcher;
 use crate::studio::paint::{HOLLOW, LATEST, Painter, turned};
 use crate::studio::window::SCREEN;
-use crate::studio::{self, INKS, Kind, Layer, OWN, STILL, TO_LEFT, TO_RIGHT, camera, model};
+use crate::studio::{self, INKS, Kind, Layer, OWN, STILL, TO_LEFT, TO_RIGHT, camera, model, pad};
 use crate::ui::gfx::*;
-use crate::ui::pages::{FOLDER, PLAY, TRASH, screen_name};
+use crate::ui::pages::{FOLDER, GAME, PLAY, TRASH, screen_name};
 use crate::ui::pictures::Pic;
 use crate::ui::*;
 
@@ -76,6 +76,7 @@ pub fn face(kind: Kind) -> (char, &'static str) {
         Kind::Text => (LETTERS, "نص"),
         Kind::Image => (PICTURE, "صورة أو GIF"),
         Kind::Keys => (KEYS, "كيبورد وماوس"),
+        Kind::Pad => (GAME, "كنترولر"),
         Kind::Figure => (FACE, "شخصية 3D"),
         Kind::Music => (NOTE, "أغنية Spotify"),
         Kind::Window => (WINDOW_SIGN, "برنامج أو شاشة"),
@@ -806,25 +807,20 @@ impl Ui {
         );
         c.top(4.0);
         if l.edge > 0.0 && matches!(l.kind, Kind::Image | Kind::Window) {
-            self.inks(c, l);
+            self.inks(c, l, sliding);
         }
     }
 
-    fn inks(&mut self, c: &mut Rect, l: &mut Layer) {
-        let mut row = c.top(44.0);
-        let step = row.w / INKS.len() as f32;
-        for (k, ink) in INKS.iter().enumerate() {
-            let r = row.right(step);
-            let h = self.hit(id("layer-ink", k), r);
-            let m = r.middle(24.0, 24.0);
-            self.g().circle(m.x + 12.0, m.y + 12.0, if h.hover { 12.5 } else { 11.5 }, rgb(*ink));
-            self.g().frame(m, 12.0, 1.0, self.th.line);
-            if l.ink == k as u32 {
-                self.g().frame(r.middle(32.0, 32.0), 16.0, 2.5, self.th.text);
-            }
-            if h.clicked {
-                l.ink = k as u32;
-            }
+    fn inks(&mut self, c: &mut Rect, l: &mut Layer, sliding: &mut Option<bool>) {
+        let now = studio::colour(l.ink, &INKS);
+        let mut new = self.swatches("layer-ink", c.top(44.0), &INKS, now);
+        if self.picking("layer-ink")
+            && let Some((colour, done)) = self.field("layer-ink", c.top(colours::FIELD), now)
+        {
+            (new, *sliding) = (Some(colour), Some(done));
+        }
+        if let Some(colour) = new {
+            l.ink = studio::ink(colour, &INKS);
         }
     }
 
@@ -851,6 +847,7 @@ impl Ui {
             Kind::Camera => (&["دائرة", "عريضة", "مربع"], "camera-shape"),
             Kind::Text | Kind::Clock => (&["بحدود", "بخلفية", "سادة"], "text-look"),
             Kind::Keys => (&["كيبورد وماوس", "كيبورد", "ماوس", "آخر زر"], "which-keys"),
+            Kind::Pad => (&["ABXY", "△○✕◻"], "which-pad"),
             Kind::Figure => (&["قطة", "دب", "أرنب", "روبوت", "ملفك"], "which-figure"),
             Kind::Music => (&["بطاقة", "شريط", "غلاف"], "song-look"),
             Kind::Shape => (&["مليان", "إطار بس"], "shape-look"),
@@ -981,13 +978,25 @@ impl Ui {
                     }
                 }
             }
+            Kind::Pad => {
+                // A finished clip has its own, whether or not one is connected now.
+                if self.page == Page::Studio {
+                    let note = match pad::now() {
+                        Some(_) => "متصل. اضغط أي زر وشوفه يضوي.",
+                        None => "وصّل يد Xbox أو PlayStation، بسلك أو بلوتوث.",
+                    };
+                    self.g().text(c.top(24.0), note, SMALL, Side::Right, th.muted);
+                }
+            }
             Kind::Music => {
                 self.g().text(c.top(24.0), "تطلع بالتسجيل وقت ما الأغنية شغالة بس.", SMALL, Side::Right, th.muted);
             }
             _ => {}
         }
-        if matches!(l.kind, Kind::Camera | Kind::Text | Kind::Clock | Kind::Shape) || l.kind == Kind::Figure && !own {
-            self.inks(c, l);
+        if matches!(l.kind, Kind::Camera | Kind::Text | Kind::Clock | Kind::Shape | Kind::Keys | Kind::Pad)
+            || l.kind == Kind::Figure && !own
+        {
+            self.inks(c, l, sliding);
         }
     }
 

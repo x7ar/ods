@@ -1,10 +1,11 @@
 //! HEVC and AV1. Windows cannot write them into fragmented MP4, so what the encoder makes is
 //! described here and joins the sound in `mp4::Splitter`.
 use crate::config::Codec;
+use crate::record::card::{Card, find};
 use crate::record::mp4::{put, words};
 use crate::record::store::Cmd;
+use std::sync::Mutex;
 use std::sync::mpsc::Sender;
-use std::sync::{Mutex, OnceLock};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::core::*;
@@ -21,28 +22,38 @@ pub struct Picture {
     pub data: Vec<u8>,
 }
 
-/// What this computer's graphics card can encode. H.264 always works somehow.
-pub fn available() -> &'static [Codec] {
-    static LIST: OnceLock<Vec<Codec>> = OnceLock::new();
-    LIST.get_or_init(|| {
-        let has = |c: &Codec| *c == Codec::H264 || unsafe { hardware(&c.format()) };
-        [Codec::H264, Codec::Hevc, Codec::Av1].into_iter().filter(has).collect()
-    })
+/// What the graphics card of this name can encode, or any card without one. H.264 always works somehow.
+pub fn available(card: &str) -> Vec<Codec> {
+    static KNOWN: Mutex<Vec<(String, Vec<Codec>)>> = Mutex::new(vec![]);
+    let mut known = KNOWN.lock().unwrap();
+    if let Some(k) = known.iter().find(|k| k.0 == card) {
+        return k.1.clone();
+    }
+    let on = find(card);
+    let has = |c: &Codec| *c == Codec::H264 || unsafe { hardware(&c.format(), on.as_ref()) }.unwrap_or(false);
+    let list: Vec<_> = [Codec::H264, Codec::Hevc, Codec::Av1].into_iter().filter(has).collect();
+    known.push((card.into(), list.clone()));
+    list
 }
 
-unsafe fn hardware(format: &GUID) -> bool {
+unsafe fn hardware(format: &GUID, on: Option<&Card>) -> Result<bool> {
     unsafe {
         let wanted = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: *format };
         let (mut list, mut n) = (std::ptr::null_mut(), 0);
         let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
-        if MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, None, Some(&wanted), &mut list, &mut n).is_err() {
-            return false;
+        let mut only = None;
+        if let Some(card) = on {
+            MFCreateAttributes(&mut only, 1)?;
+            let id = card.adapter.GetDesc1()?.AdapterLuid;
+            let bytes = [id.LowPart.to_le_bytes(), id.HighPart.to_le_bytes()].concat();
+            only.as_ref().unwrap().SetBlob(&MFT_ENUM_ADAPTER_LUID, &bytes)?;
         }
+        MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER, flags, None, Some(&wanted), only.as_ref(), &mut list, &mut n)?;
         for i in 0..n as usize {
             drop(std::ptr::read(list.add(i)));
         }
         CoTaskMemFree(Some(list as _));
-        n > 0
+        Ok(n > 0)
     }
 }
 

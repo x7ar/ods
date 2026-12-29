@@ -6,6 +6,7 @@ pub mod figure;
 pub mod hide;
 pub mod model;
 pub mod music;
+pub mod pad;
 pub mod paint;
 pub mod tape;
 pub mod window;
@@ -20,6 +21,8 @@ pub enum Kind {
     Text,
     Image,
     Keys,
+    /// A game controller.
+    Pad,
     Figure,
     Music,
     /// The window of another program, or another screen.
@@ -31,11 +34,12 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [(Kind, &str); 10] = [
+    pub const ALL: [(Kind, &str); 11] = [
         (Kind::Camera, "camera"),
         (Kind::Text, "text"),
         (Kind::Image, "image"),
         (Kind::Keys, "keys"),
+        (Kind::Pad, "pad"),
         (Kind::Figure, "figure"),
         (Kind::Music, "music"),
         (Kind::Window, "window"),
@@ -53,6 +57,18 @@ pub const PULSE: u32 = 3;
 pub const TYPED: u32 = 4;
 
 pub const INKS: [u32; 8] = [0xffffff, 0xffd84d, 0xff6b6b, 0x5cc8a0, 0x6db3ff, 0xff9f5a, 0xf59ac4, 0x23262e];
+
+/// Set in an `ink` that is a colour of the user's own instead of an index.
+const OWN_INK: u32 = 1 << 24;
+
+pub fn colour(ink: u32, ready: &[u32]) -> u32 {
+    if ink & OWN_INK != 0 { ink & 0xff_ffff } else { ready[(ink as usize).min(ready.len() - 1)] }
+}
+
+/// What to keep for a colour.
+pub fn ink(colour: u32, ready: &[u32]) -> u32 {
+    ready.iter().position(|c| *c == colour).map_or(OWN_INK | colour, |i| i as u32)
+}
 
 /// From this style on, a figure comes from a file: all of it, then its upper half, then its face.
 pub const OWN: u32 = 4;
@@ -72,7 +88,7 @@ pub struct Layer {
     pub style: u32,
     /// How a text moves, or which motion of a figure's file, counted from 1.
     pub motion: u32,
-    /// Index into `INKS`.
+    /// Index into `INKS`, or a colour of the user's own; see `colour`.
     pub ink: u32,
     /// How fast a text moves, from 0 to 1, or how far a figure from a file is turned; 0.5 is not at all.
     pub speed: f32,
@@ -102,6 +118,7 @@ impl Layer {
             Kind::Text => (0.5, 0.1, 0.05),
             Kind::Image => (0.12, 0.16, 0.16),
             Kind::Keys => (0.14, 0.83, 0.24),
+            Kind::Pad => (0.12, 0.83, 0.18),
             Kind::Figure => (0.9, 0.8, 0.2),
             Kind::Music => (0.15, 0.9, 0.24),
             Kind::Window => (0.5, 0.5, 0.4),
@@ -228,7 +245,7 @@ pub fn read(text: &str) -> Option<Vec<Layer>> {
             size: part(size, 0.01, 1.0)?,
             style: style.parse().ok()?,
             motion: motion.parse().ok()?,
-            ink: ink.parse::<u32>().ok()?.min(INKS.len() as u32 - 1),
+            ink: ink.parse().ok()?,
             speed: part(speed, 0.0, 1.0)?,
             mirror: yes(mirror)?,
             alpha: part(alpha, 0.0, 1.0)?,
@@ -278,7 +295,8 @@ mod tests {
         let mut list: Vec<_> = Kind::ALL.iter().map(|k| Layer::new(2, k.0, "")).collect();
         list[1].text = "أهلاً | 100%;\nسطر ثاني %20 ".into();
         list[2].text = "C:\\صور\\a b;c.png".into();
-        (list[3].on, list[4].x) = (false, 0.25);
+        (list[3].on, list[4].x, list[1].ink) = (false, 0.25, ink(0xabcdef, &INKS));
+        assert_eq!([list[1].ink, ink(INKS[3], &INKS), 99].map(|i| colour(i, &INKS)), [0xabcdef, INKS[3], INKS[7]]);
         (list[0].alpha, list[0].turn, list[0].round, list[0].ratio, list[0].locked) = (0.5, -90.0, Some(0.25), Some(1.5), true);
         assert_eq!(read(&write(&list)).as_ref(), Some(&list));
         assert_eq!(read(""), Some(vec![]));

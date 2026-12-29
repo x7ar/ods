@@ -3,7 +3,7 @@
 use crate::record::audio::{self, now};
 use crate::record::store::{Data, cache};
 use crate::studio::music::{self, Song};
-use crate::studio::{self, Kind, Layer, camera, paint};
+use crate::studio::{self, Kind, Layer, camera, pad, paint};
 use crate::ui::pictures::{Pixels, decode, jpeg};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -64,6 +64,8 @@ struct Kept {
     keys: VecDeque<(i64, u16, bool)>,
     /// Voice and mouse.
     points: VecDeque<(i64, [f32; 3])>,
+    /// Sticks and triggers of the controller.
+    sticks: VecDeque<(i64, [f32; 6])>,
     songs: VecDeque<(i64, Option<Song>)>,
     cameras: HashMap<String, Reel>,
 }
@@ -113,7 +115,7 @@ fn apart() -> Vec<Layer> {
 fn collect(live: Weak<Live>, folder: &Path, memory: bool) {
     let _ = wasapi::initialize_mta().ok();
     let mut changes = u32::MAX;
-    let (mut codes, mut figure): (Vec<u16>, bool) = (vec![], false);
+    let (mut codes, mut figure, mut pads): (Vec<u16>, bool, bool) = (vec![], false, false);
     let mut down = [false; 256];
     let (mut song, mut cameras) = (None, HashMap::new());
     let mut turn = 0u32;
@@ -121,7 +123,8 @@ fn collect(live: Weak<Live>, folder: &Path, memory: bool) {
         if studio::changes() != changes {
             changes = studio::changes();
             let layers = apart();
-            codes = layers.iter().filter(|l| l.kind == Kind::Keys).flat_map(|l| paint::codes(l.style)).collect();
+            codes = layers.iter().flat_map(paint::codes).collect();
+            pads = layers.iter().any(|l| l.kind == Kind::Pad);
             codes.sort();
             codes.dedup();
             figure = layers.iter().any(|l| l.kind == Kind::Figure);
@@ -163,6 +166,12 @@ fn collect(live: Weak<Live>, folder: &Path, memory: bool) {
                 let new = [audio::voice().unwrap_or(0.0), x, y];
                 if k.points.back().is_none_or(|p| p.1 != new) {
                     k.points.push_back((time, new));
+                }
+            }
+            if pads {
+                let new = pad::now().unwrap_or_default().axes;
+                if k.sticks.back().is_none_or(|p| p.1 != new) {
+                    k.sticks.push_back((time, new));
                 }
             }
             if let Some(feed) = &song {
@@ -229,6 +238,7 @@ impl Kept {
             list.drain(..list.partition_point(|e| e.0 < before).saturating_sub(1));
         }
         cut(&mut self.points, before);
+        cut(&mut self.sticks, before);
         cut(&mut self.songs, before);
         // A key that is held since then stays.
         let old = self.keys.partition_point(|e| e.0 < before);
@@ -262,17 +272,18 @@ pub fn save(clip: &Path, screen: u32, from: i64, to: i64) -> std::io::Result<()>
     let layers: Vec<Layer> = apart().into_iter().filter(|l| l.screen == screen).collect();
     let Some(live) = LIVE.lock().unwrap().upgrade().filter(|_| !layers.is_empty()) else { return Ok(()) };
     let has = |kind: Kind| layers.iter().any(|l| l.kind == kind);
-    let mut wanted: Vec<u16> = layers.iter().filter(|l| l.kind == Kind::Keys).flat_map(|l| paint::codes(l.style)).collect();
+    let mut wanted: Vec<u16> = layers.iter().flat_map(paint::codes).collect();
     if has(Kind::Figure) {
         wanted.extend(paint::CLICKS.iter().chain([&ANY]));
     }
     let time = |t: i64| ((t - from).max(0) as f64 / 1e4).round() / 1e3;
-    let (keys, points, songs, reels) = {
+    let (keys, points, sticks, songs, reels) = {
         let k = live.0.lock().unwrap();
         // Held since before the clip: down from its beginning.
         let held = k.keys.iter().take_while(|e| e.0 < to).filter(|e| wanted.contains(&e.1));
         let keys: Vec<Value> = held.map(|e| json!([time(e.0), e.1, e.2])).collect();
         let points = if has(Kind::Figure) { part(&k.points, from, to) } else { vec![] };
+        let sticks = if has(Kind::Pad) { part(&k.sticks, from, to) } else { vec![] };
         let songs = if has(Kind::Music) { part(&k.songs, from, to) } else { vec![] };
         let mut reels = vec![];
         for (name, r) in k.cameras.iter().filter(|c| layers.iter().any(|l| l.kind == Kind::Camera && l.text == *c.0)) {
@@ -280,7 +291,7 @@ pub fn save(clip: &Path, screen: u32, from: i64, to: i64) -> std::io::Result<()>
             all.push((Arc::new(Data::Memory(r.bytes.clone())), r.shots.clone()));
             reels.push((name.clone(), all));
         }
-        (keys, points, songs, reels)
+        (keys, points, sticks, songs, reels)
     };
     // First the lengths of everything, which the beginning of the file has to say.
     let mut at = 0u64;
@@ -317,9 +328,10 @@ pub fn save(clip: &Path, screen: u32, from: i64, to: i64) -> std::io::Result<()>
         cameras.insert(name.clone(), list.into());
     }
     let points: Vec<Value> = points.iter().map(|(t, p)| json!([time(*t), p[0], p[1], p[2]])).collect();
+    let sticks: Vec<Value> = sticks.iter().map(|(t, a)| json!([time(*t), a.map(|a| (a as f64 * 100.0).round() / 100.0)])).collect();
     let head = json!({
         "layers": studio::write(&layers), "wall": wall() - (now() - from),
-        "keys": keys, "points": points, "songs": songs, "cameras": cameras,
+        "keys": keys, "points": points, "sticks": sticks, "songs": songs, "cameras": cameras,
     });
     let head = head.to_string();
     let path = file(clip);
@@ -353,6 +365,7 @@ pub struct Tape {
     pub wall: i64,
     keys: HashMap<u16, Vec<(f64, bool)>>,
     points: Vec<(f64, [f32; 3])>,
+    sticks: Vec<(f64, [f32; 6])>,
     songs: Vec<(f64, Option<Song>)>,
     cameras: HashMap<String, Vec<(f64, u64, usize)>>,
     file: Option<std::fs::File>,
@@ -365,6 +378,13 @@ fn last<T>(list: &[(f64, T)], t: f64) -> Option<&(f64, T)> {
 }
 
 impl Tape {
+    /// Nothing but these buttons held and these sticks.
+    #[cfg(test)]
+    pub fn still(held: &[u16], sticks: [f32; 6]) -> Tape {
+        let keys = held.iter().map(|k| (*k, vec![(0.0, true)])).collect();
+        Tape { keys, sticks: vec![(0.0, sticks)], ..Tape::default() }
+    }
+
     /// Nothing if the clip has none, or none that can be read.
     pub fn load(clip: &Path) -> Option<Arc<Tape>> {
         let path = file(clip);
@@ -393,6 +413,11 @@ impl Tape {
         let float = |v: &Value| v.as_f64().map(|v| v as f32);
         for p in v["points"].as_array()? {
             tape.points.push((p[0].as_f64()?, [float(&p[1])?, float(&p[2])?, float(&p[3])?]));
+        }
+        // Not there before 1.8.
+        for s in v["sticks"].as_array().into_iter().flatten() {
+            let axes: Option<Vec<f32>> = s[1].as_array()?.iter().map(float).collect();
+            tape.sticks.push((s[0].as_f64()?, axes?.try_into().ok()?));
         }
         let mut covers: HashMap<u64, Option<Arc<Pixels>>> = HashMap::new();
         for s in v["songs"].as_array()? {
@@ -438,6 +463,10 @@ impl Tape {
     /// Voice and mouse.
     pub fn point(&self, t: f64) -> [f32; 3] {
         last(&self.points, t).map_or([0.0; 3], |p| p.1)
+    }
+
+    pub fn sticks(&self, t: f64) -> [f32; 6] {
+        last(&self.sticks, t).map_or([0.0; 6], |p| p.1)
     }
 
     pub fn song(&self, t: f64) -> Option<Song> {
@@ -499,7 +528,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("recorder-tape-{}", now()));
         let clip = dir.join("a_screen1.mp4");
         std::fs::create_dir_all(&dir).unwrap();
-        let layers = [(Kind::Keys, 1), (Kind::Camera, 1), (Kind::Music, 1), (Kind::Keys, 2), (Kind::Blur, 1)];
+        let layers = [(Kind::Keys, 1), (Kind::Camera, 1), (Kind::Music, 1), (Kind::Keys, 2), (Kind::Blur, 1), (Kind::Pad, 1)];
         let layers = layers.map(|(k, s)| Layer::new(s, k, "")).to_vec();
         let cfg = crate::config::Config { layers, layers_apart: true, ..Default::default() };
         studio::set(&cfg);
@@ -516,6 +545,7 @@ mod tests {
         let song = Song::new("a", "b", true, (5.0, 60.0), Some(Arc::new((8, 8, vec![200; 256]))), [0.5; 3]);
         let live = Arc::new(Live(Mutex::new(Kept {
             keys: vec![(t - SECOND, 0x57, true), (t + 3 * SECOND, 0x57, false)].into(),
+            sticks: vec![(t - SECOND, [0.0; 6]), (t + 2 * SECOND, [1.0, -0.5, 0.0, 0.0, 0.25, 0.0])].into(),
             songs: vec![(t + SECOND, Some(song))].into(),
             cameras: [(String::new(), reel)].into(),
             ..Kept::default()
@@ -526,7 +556,8 @@ mod tests {
         save(&dir.join("b.mp4"), 3, t, t + SECOND).unwrap();
         assert!(!file(&dir.join("b.mp4")).exists());
         let tape = Tape::load(&clip).unwrap();
-        assert_eq!(tape.layers.iter().map(|l| l.kind).collect::<Vec<_>>(), [Kind::Keys, Kind::Camera, Kind::Music]);
+        assert_eq!(tape.layers.iter().map(|l| l.kind).collect::<Vec<_>>(), [Kind::Keys, Kind::Camera, Kind::Music, Kind::Pad]);
+        assert_eq!([1.0, 2.5].map(|t| tape.sticks(t)), [[0.0; 6], [1.0, -0.5, 0.0, 0.0, 0.25, 0.0]]);
         assert_eq!([0.0, 2.9, 3.1].map(|t| tape.down(0x57, t)), [true, true, false]);
         assert_eq!([0.0, 1.5, 9.0].map(|t| tape.shot("", t)), [Some(0), Some(0), Some(1)]);
         assert!(tape.picture("", 1).unwrap().2[0] > 200 && tape.picture("", 0).unwrap().2[0] < 40);

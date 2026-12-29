@@ -13,13 +13,15 @@ So I built it in Rust, and all of it is about performance. Most updates will be 
 | **Instant replay** | Always keeps the last 30 seconds to 10 minutes of every screen. Something great happened? Press F10 and it is saved. |
 | **Every screen its own file** | With its own key, up to 120 frames per second. H.264, HEVC or AV1, encoded by the graphics card. |
 | **Every sound its own track** | Game, call, music, browser and microphone apart. Drag a program to the group you want. Each program is recorded as loud as it is, and each group has its own level if you want it louder or quieter in the clip. |
-| **Studio** | Camera, moving texts, pictures, keys and mouse, a 3D character of your own (GLB or VRM) and the song Spotify plays. Windows and whole screens too. Drag, resize, turn and snap, and copy one screen's setup to another. Only in the recording, not in your way. |
+| **Studio** | Camera, moving texts, pictures, keys and mouse, a game controller (Xbox and PlayStation), a 3D character of your own (GLB or VRM) and the song Spotify plays. Windows and whole screens too. Drag, resize, turn and snap, and copy one screen's setup to another. Only in the recording, not in your way. |
 | **Hidden programs** | A dark box covers the programs you choose, in every recording. |
 | **Player** | Click a clip and it plays right there, also full screen. Select several to copy or delete them together. |
 | **Editor** | Cut, add text, move what the studio added, set the volume of every track and clean the noise from your voice, all with the usual shortcuts. |
 | **Made to share** | One button makes a clip small enough for Discord and copies it, so you only press Ctrl+V. Another one exports it vertically for TikTok and Shorts. |
 | **Alerts** | Five looks and six places on the screen, with a sound when a clip is saved. Use your own sounds if you like. |
 | **Games** | Clips carry the name of the game, and you can filter by it. Replay can also start by itself when you open a game and rest when you close it. |
+| **Your colours** | Any colour for the program, its background, and the texts and shapes in the studio and the editor: pick it or type its number. |
+| **Your graphics card** | More than one in the computer? Choose which one records. If it is gone or cannot do it, another one takes over. |
 
 **How light is it?** Keeping two 1440p screens with four groups of sounds and a microphone took about 1.3% of the processor and 0.5% of the graphics card's 3D part, besides its video encoder, and about 390 MB of memory (Core i5-12400, RTX 3070).
 
@@ -48,13 +50,15 @@ Arabic and English. Written in Rust, with no web technology inside.
 | **آخر الدقايق** | يحفظ آخر 30 ثانية لين 10 دقايق من كل شاشة طول الوقت. صار شي حلو؟ اضغط F10 وينحفظ. |
 | **كل شاشة بملف** | ولها زرها، ولين 120 إطار بالثانية. الترميز H.264 أو HEVC أو AV1، ويسويه كرت الشاشة. |
 | **كل صوت بمسار** | اللعبة والمكالمة والموسيقى والمتصفح والمايك، كل واحد لحاله. وتحدد مستوى كل مجموعة بالتسجيل. |
-| **الاستديو** | كاميرا، نصوص تتحرك، صور، كيبورد وماوس، شخصيتك الـ3D، أغنية Spotify، ونافذة برنامج أو شاشة كاملة. وتنسخ ترتيب شاشة لشاشة ثانية. تطلع بالتسجيل بس. |
+| **الاستديو** | كاميرا، نصوص تتحرك، صور، كيبورد وماوس، كنترولر (Xbox وPlayStation)، شخصيتك الـ3D، أغنية Spotify، ونافذة برنامج أو شاشة كاملة. وتنسخ ترتيب شاشة لشاشة ثانية. تطلع بالتسجيل بس. |
 | **إخفاء البرامج** | تختار برنامج، ويتغطى مكانه بكل التسجيلات. |
 | **المشغّل** | اضغط المقطع ويشتغل بنفس البرنامج، وبملء الشاشة إذا تبي. وتحدد كذا مقطع وتنسخها أو تحذفها سوا. |
 | **المحرر** | قص، نصوص، تحريك أشياء الاستديو، صوت كل مسار لحاله، وتنقية المايك من الإزعاج. |
 | **جاهز للمشاركة** | زر يصغّر المقطع لحد ديسكورد وينسخه، وأنت تضغط Ctrl+V بس. وزر يصدّره بالطول لتيك توك وشورتس. |
 | **التنبيهات** | خمس أشكال وست أماكن، ومعها صوت إذا انحفظ مقطع. وتقدر تحط أصواتك. |
 | **الألعاب** | المقطع ينحفظ باسم اللعبة، وتقدر تعرض مقاطع لعبة وحدة. وتضيف ألعابك، ويشتغل الحفظ إذا فتحتها ويرتاح إذا سكرتها. |
+| **ألوانك** | أي لون تبيه للبرنامج وخلفيته، وللنصوص والأشكال في الاستديو والمحرر: اختره بعينك أو اكتب رقمه. |
+| **كرت الشاشة** | عندك أكثر من كرت؟ اختر اللي يصوّر. وإذا انفصل أو ما قدر، يكمل كرت ثاني بداله. |
 
 **كم ياخذ من الجهاز؟** وهو يحفظ شاشتين 1440p مع أربع مجموعات أصوات ومايك: حوالي 1.3% من المعالج، و0.5% من كرت الشاشة (3D) غير جزء ترميز الفيديو، و390 ميجا رام. القياس على Core i5-12400 وRTX 3070.
 

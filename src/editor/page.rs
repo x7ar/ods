@@ -57,7 +57,7 @@ pub struct Text {
     x: f32,
     y: f32,
     size: f32,
-    ink: usize,
+    ink: u32,
     back: bool,
     pub a: f64,
     pub b: f64,
@@ -95,8 +95,8 @@ impl Text {
         let (w, h) = c.measure(&self.text, f, 1e5);
         let at = Rect::new(area.x + self.x * area.w, area.y + self.y * area.h, 0.0, 0.0);
         let (words, all) = (at.middle(w + 2.0, h), at.middle(w + px * 0.7, h + px * 0.2));
-        let ink = rgb(INKS[self.ink]);
-        let other = rgb(if self.ink == 5 { 0xffffff } else { 0 });
+        let ink = rgb(studio::colour(self.ink, &INKS));
+        let other = rgb(if dark(ink) { 0xffffff } else { 0 });
         if self.back {
             c.fill(all, px * 0.25, fade(other, 0.72));
         }
@@ -135,7 +135,7 @@ impl Edit {
         let text = |t: &Value| {
             let at = |i: usize, low: f64, high: f64| Some(n(&t[i])?.clamp(low, high));
             let (x, y, size) = (at(1, 0.0, 1.0)? as f32, at(2, 0.0, 1.0)? as f32, at(3, 0.03, 0.25)? as f32);
-            let ink = (t[4].as_u64()? as usize).min(INKS.len() - 1);
+            let ink = t[4].as_u64()? as u32;
             Some(Text { text: t[0].as_str()?.into(), x, y, size, ink, back: t[5].as_bool()?, a: n(&t[6])?, b: n(&t[7])? })
         };
         let edit = Edit {
@@ -1090,7 +1090,8 @@ impl Ui {
     fn text_side(&mut self, e: &mut Editor, mut side: Rect) {
         let (th, Some(i)) = (self.th, e.text) else { return };
         side.left(20.0);
-        let card = Rect { h: (side.h - 12.0).min(324.0), y: side.y + 6.0, ..side };
+        let more = if self.picking("ink") { colours::FIELD } else { 0.0 };
+        let card = Rect { h: (side.h - 12.0).min(324.0 + more), y: side.y + 6.0, ..side };
         self.card(card);
         let mut c = card.pad(18.0, 14.0);
         let mut head = c.top(34.0);
@@ -1123,19 +1124,15 @@ impl Ui {
             }
         }
         c.top(8.0);
-        let mut row = c.top(36.0);
-        let step = row.w / INKS.len() as f32;
-        for (k, ink) in INKS.iter().enumerate() {
-            let r = row.right(step);
-            let h = self.hit(id("ink", k), r);
-            let m = r.middle(26.0, 26.0);
-            self.g().circle(m.x + 13.0, m.y + 13.0, if h.hover { 13.5 } else { 12.5 }, rgb(*ink));
-            self.g().frame(m, 13.0, 1.0, th.line);
-            if e.edit.texts[i].ink == k {
-                self.g().frame(r.middle(34.0, 34.0), 17.0, 2.5, th.text);
-            }
-            if h.clicked {
-                e.edit.texts[i].ink = k;
+        let now = studio::colour(e.edit.texts[i].ink, &INKS);
+        let mut new = self.swatches("ink", c.top(36.0), &INKS, now).map(|c| (c, true));
+        if self.picking("ink") {
+            new = self.field("ink", c.top(colours::FIELD), now).or(new);
+        }
+        if let Some((colour, done)) = new {
+            e.edit.texts[i].ink = studio::ink(colour, &INKS);
+            self.again = true;
+            if done {
                 e.commit();
             }
         }

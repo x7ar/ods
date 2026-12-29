@@ -1,6 +1,5 @@
 //! A short note above everything, a game included. Clicks go through it and recordings do not show it.
 use crate::config::Config;
-use crate::ui::ACCENTS;
 use crate::ui::gfx::*;
 use crate::ui::pictures::{Pixels, decode, logo};
 use std::sync::Mutex;
@@ -52,7 +51,7 @@ static THERE: AtomicIsize = AtomicIsize::new(0);
 
 /// Says that something happened, the way games show an achievement.
 pub fn show(title: &'static str, what: String, cfg: &Config) {
-    let note = Note { title, what, look: cfg.note_look as usize, accent: rgb(ACCENTS[cfg.accent as usize]) };
+    let note = Note { title, what, look: cfg.note_look as usize, accent: rgb(cfg.accent) };
     let place = PLACES[cfg.note_place as usize % PLACES.len()];
     static ONE: Mutex<()> = Mutex::new(());
     let turn = LAST.fetch_add(1, SeqCst) + 1;

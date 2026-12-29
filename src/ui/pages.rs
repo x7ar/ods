@@ -1,7 +1,7 @@
 //! What the window shows, page by page.
 use crate::chime::{self, When};
-use crate::config::{Codec, Key, Replay};
-use crate::record::{audio, codec};
+use crate::config::{ACCENTS, Codec, Key, Replay};
+use crate::record::{audio, card, codec};
 use crate::ui::gfx::*;
 use crate::ui::pictures::Pic;
 use crate::ui::*;
@@ -11,9 +11,11 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 
 const SECOND: i64 = 10_000_000;
+/// Backgrounds that are ready: the dark and the light window's own, and some more.
+const BACKS: [u32; 6] = [0x0f1014, 0xeff0f4, 0x0e1626, 0x0d1a16, 0x1f0f18, 0x171226];
 const HOME: char = '\u{e80f}';
 const VIDEO: char = '\u{e714}';
-const GAME: char = '\u{e7fc}';
+pub const GAME: char = '\u{e7fc}';
 const GEAR: char = '\u{e713}';
 const LAYERS: char = '\u{e81e}';
 pub const SAVE: char = '\u{e74e}';
@@ -191,7 +193,7 @@ impl Ui {
             let t = self.ease(id("tab-page", i), (here || h.hover) as u8 as f32);
             let mut line = boxes[i].pad(14.0, 0.0);
             let ink = blend(th.muted, th.text, t);
-            self.g().icon(line.right(18.0), icon, 15.5, if here && !self.state.cfg.light { th.accent } else { ink });
+            self.g().icon(line.right(18.0), icon, 15.5, if here && !th.light { th.accent } else { ink });
             line.right(8.0);
             self.label(line, name, font(14.5).bold(), ink);
             if h.clicked && !here {
@@ -949,15 +951,29 @@ impl Ui {
                         }
                     }
                     col.top(18.0);
-                    let mut c = u.section(col, "الصورة", 4);
+                    let mut c = u.section(col, "الصورة", 5);
                     let mut row = u.row(&mut c, "الترميز", "HEVC وAV1 ملفاتها أصغر، وH.264 يشتغل بكل مكان.");
                     let at = Codec::ALL.iter().position(|k| k.0 == cfg.codec);
                     if let Some(i) = u.choice(id("codec", 0), row.left(300.0), &["H.264", "HEVC", "AV1"], at) {
-                        if codec::available().contains(&Codec::ALL[i].0) {
+                        if codec::available(&cfg.card).contains(&Codec::ALL[i].0) {
                             u.set("codec", Codec::ALL[i].1);
                         } else {
                             u.toast("كرت الشاشة حقك ما يدعم هذا الترميز.");
                         }
+                    }
+                    let mut names = vec![String::new()];
+                    names.extend(u.state.cards.iter().cloned());
+                    if !names.contains(&cfg.card) {
+                        // It was taken out of the computer; until it is back, any other records.
+                        names.push(cfg.card.clone());
+                    }
+                    let shown: Vec<_> = names.iter().map(|n| if n.is_empty() { "تلقائي".into() } else { card::short(n) }).collect();
+                    let shown: Vec<_> = shown.iter().map(String::as_str).collect();
+                    let row = u.row(&mut c, "كرت الشاشة", "اللي يصوّر ويحفظ. الأخف غالبًا الكرت اللي شاشتك موصولة فيه.");
+                    let room = Rect { w: (130.0 * names.len() as f32).min(row.w), ..row };
+                    if let Some(i) = u.choice(id("card", 0), room, &shown, names.iter().position(|n| *n == cfg.card)) {
+                        u.set("card", &names[i]);
+                        u.toast("تغير كرت التصوير. آخر الدقايق يبدأ من جديد.");
                     }
                     let mut row = u.row(&mut c, "الوضوح", "أعلى يعني أوضح، وملف أكبر.");
                     u.g().text(row.left(40.0), &cfg.quality.to_string(), font(15.0).heavy(), Side::Left, th.text);
@@ -1023,28 +1039,43 @@ impl Ui {
                 3 => u.over_game(col),
                 4 => u.notices(col),
                 _ => {
-                    let mut c = u.section(col, "الشكل", 3);
+                    let mut c = u.section(col, "الشكل", 4 + 2 * (u.picking("accent") || u.picking("back")) as usize);
                     let mut row = u.row(&mut c, "اللغة", "");
                     if let Some(i) = u.choice(id("language", 0), row.left(220.0), &["العربية", "English"], Some(cfg.english as usize))
                     {
                         u.set("language", ["ar", "en"][i]);
                     }
                     let mut row = u.row(&mut c, "المظهر", "");
-                    if let Some(i) = u.choice(id("light", 0), row.left(220.0), &["داكن", "فاتح"], Some(cfg.light as usize)) {
+                    if let Some(i) =
+                        u.choice(id("light", 0), row.left(220.0), &["داكن", "فاتح"], cfg.back.is_none().then_some(cfg.light as usize))
+                    {
+                        u.set("back", "-");
                         u.set("light", ["no", "yes"][i]);
                     }
-                    let mut row = u.row(&mut c, "اللون", "");
-                    for (i, color) in ACCENTS.iter().enumerate() {
-                        let r = row.left(38.0);
-                        row.left(6.0);
-                        let h = u.hit(id("accent", i), r);
-                        let t = u.ease(id("accent", i), if cfg.accent == i as u32 { 1.0 } else { h.hover as u8 as f32 * 0.5 });
-                        u.g().circle(r.x + 19.0, r.y + r.h / 2.0, 12.0 + t, rgb(*color));
-                        if cfg.accent == i as u32 {
-                            u.g().frame(r.middle(36.0, 36.0), 18.0, 2.5, th.text);
+                    let back = cfg.back.unwrap_or(BACKS[cfg.light as usize]);
+                    for (key, title, ready, now) in
+                        [("accent", "لون البرنامج", &ACCENTS[..], cfg.accent), ("back", "لون الخلفية", &BACKS[..], back)]
+                    {
+                        let row = u.row(&mut c, title, "").left(44.0 * (ready.len() + 1) as f32);
+                        let mut new = u.swatches(key, row, ready, now).map(|c| (c, true));
+                        if u.picking(key) {
+                            let mut room = c.top(colours::FIELD);
+                            new = u.field(key, room.left(420f32.min(room.w)), now).or(new);
                         }
-                        if h.clicked {
-                            u.set("accent", i);
+                        let Some((colour, done)) = new else { continue };
+                        // The whole window shows it while it is still being chosen.
+                        u.again = true;
+                        if key == "accent" {
+                            u.state.cfg.accent = colour;
+                        } else if let Some(i) = BACKS[..2].iter().position(|b| *b == colour).filter(|_| done) {
+                            u.set("back", "-");
+                            u.set("light", ["no", "yes"][i]);
+                            continue;
+                        } else {
+                            u.state.cfg.back = Some(colour);
+                        }
+                        if done {
+                            u.set(key, format!("#{colour:06x}"));
                         }
                     }
                     col.top(18.0);

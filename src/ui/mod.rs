@@ -4,6 +4,7 @@
 //! Everything is laid out anew for each picture: a widget is a function that draws itself and says
 //! whether it was just clicked.
 // shortcut: screen readers see an empty window; answer WM_GETOBJECT with UI Automation if one is needed.
+pub mod colours;
 pub mod gfx;
 pub mod note;
 pub mod overlay;
@@ -65,9 +66,10 @@ pub struct Theme {
     pub white: Color,
     /// How strongly pictures light up the window.
     pub glow: f32,
+    /// The window is bright.
+    pub light: bool,
 }
 
-pub const ACCENTS: [u32; crate::config::ACCENTS as usize] = [0xffb547, 0x4fd1b5, 0x7ab2ff, 0xb99aff, 0x8fd873];
 /// One colour per group of sounds, the same wherever the group appears.
 const TRACKS: [u32; crate::config::MOST_GROUPS] = [0x5ed39a, 0x5ea8ff, 0xff7eb3, 0xff9f5a, 0xa58bff, 0x46cfdc];
 const VOICE: u32 = 0xf2d45c;
@@ -83,13 +85,23 @@ impl Theme {
             field: rgb(0x1a1b21),
             text: rgb(0xf5f5f8),
             muted: rgb(0xa9acb8),
-            accent: rgb(ACCENTS[cfg.accent as usize]),
-            ink: rgb(0x17130c),
+            accent: rgb(cfg.accent),
+            ink: rgb(if dark(rgb(cfg.accent)) { 0xffffff } else { 0x17130c }),
             red: rgb(0xe5484d),
             white: rgb(0xffffff),
             glow: 0.55,
+            light: false,
         };
-        if !cfg.light {
+        let light = cfg.back.map_or(cfg.light, |c| brightness(rgb(c)) > 0.18);
+        if let Some(bg) = cfg.back.map(rgb) {
+            // Greys that fit the usual background would get lost on others.
+            let mix = |c: u32, t: f32| blend(bg, rgb(c), t);
+            let (field, muted) =
+                if light { (mix(0xffffff, 0.85), mix(0x101116, 0.78)) } else { (mix(0xffffff, 0.06), mix(0xffffff, 0.68)) };
+            let new = Theme::new(&Config { back: None, light, ..cfg.clone() });
+            return Theme { bg, field, muted, ..new };
+        }
+        if !light {
             return common;
         }
         Theme {
@@ -101,6 +113,7 @@ impl Theme {
             text: rgb(0x16171d),
             muted: rgb(0x595d6b),
             glow: 0.28,
+            light: true,
             ..common
         }
     }
@@ -109,7 +122,7 @@ impl Theme {
     pub fn track(&self, i: usize, voice: bool) -> Color {
         let color = rgb(if voice { VOICE } else { TRACKS[i % TRACKS.len()] });
         // Bright colours get lost on a light window.
-        if self.text.r < 0.5 { blend(color, rgb(0), 0.24) } else { color }
+        if self.light { blend(color, rgb(0), 0.24) } else { color }
     }
 }
 
@@ -176,6 +189,8 @@ pub struct State {
     /// (program, title of its window).
     pub programs: Vec<(String, String)>,
     pub mics: Vec<String>,
+    /// Names of the graphics cards.
+    pub cards: Vec<String>,
     /// The names of the user's own sounds.
     pub sounds: Vec<String>,
     /// The number of a newer version, and whether it is being installed.
@@ -273,6 +288,8 @@ pub struct Ui {
     /// Something fills the screen in front of the window.
     covered: bool,
     typing: Option<Typing>,
+    /// The open field for a colour.
+    picking: Option<colours::Picking>,
     /// Put the cursor into the next box to type in and select what is there.
     pub type_now: bool,
     /// What the programs of the computer play, while the page about it is open.
@@ -980,7 +997,7 @@ impl Ui {
     /// The thin border belongs to Windows, but its colour should match.
     fn dress(&self) {
         let _ = unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(crate::lang::tr("المسجل"))) };
-        let dark = BOOL(!self.state.cfg.light as i32);
+        let dark = BOOL(!Theme::new(&self.state.cfg).light as i32);
         let _ = unsafe { DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4) };
     }
 
@@ -1060,6 +1077,7 @@ fn create(main: HWND) -> Result<()> {
             no_cursor: false,
             covered: false,
             typing: None,
+            picking: None,
             type_now: false,
             ear: None,
             carry: None,
@@ -1284,9 +1302,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 });
             }
             WM_COMMAND | WM_CTLCOLOREDIT => {
-                if let Some(Some(r)) = with(|u| u.typed(msg, w, l)) {
-                    with(|u| u.redraw());
-                    return r;
+                match with(|u| u.typed(msg, w, l)) {
+                    Some(Some(r)) => {
+                        with(|u| u.redraw());
+                        return r;
+                    }
+                    // In the middle of a picture nobody can tell its colours, and it would stay white.
+                    None if msg == WM_CTLCOLOREDIT => _ = InvalidateRect(Some(HWND(l.0 as _)), None, true),
+                    _ => {}
                 }
                 return DefWindowProcW(hwnd, msg, w, l);
             }
@@ -1398,6 +1421,7 @@ pub fn push(app: &App) {
         },
         programs: programs(),
         mics: crate::record::audio::microphones(),
+        cards: crate::record::card::list().into_iter().map(|c| c.name).collect(),
         sounds: crate::chime::own(),
         update: app.update.as_ref().map(|n| n.version.clone()),
         updating: app.updating,

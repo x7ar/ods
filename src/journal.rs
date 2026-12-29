@@ -2,12 +2,11 @@
 //! one file. It holds names of programs and files, but nothing the user typed into a layer.
 use crate::beside_program;
 use crate::config::{Codec, Config};
-use crate::record::codec;
 use crate::record::screens::Screen;
+use crate::record::{card, codec};
 use std::io::Write;
 use std::path::Path;
 use windows::Wdk::System::SystemServices::RtlGetVersion;
-use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Diagnostics::Debug::*;
 use windows::Win32::System::LibraryLoader::*;
@@ -79,38 +78,20 @@ fn computer(folder: &Path) -> String {
         (RtlGetVersion(&mut v), GlobalMemoryStatusEx(&mut m), GetDiskFreeSpaceExW(&HSTRING::from(folder), Some(&mut free), None, None))
     };
     let cores = std::thread::available_parallelism().map_or(0, |n| n.get());
-    let codecs: Vec<_> = Codec::ALL.iter().filter(|c| codec::available().contains(&c.0)).map(|c| c.1).collect();
+    let cards: Vec<_> = card::list().iter().map(|c| format!("{} driver {}", c.name, c.driver)).collect();
+    let codecs: Vec<_> = Codec::ALL.iter().filter(|c| codec::available("").contains(&c.0)).map(|c| c.1).collect();
     format!(
         "computer: Windows {}.{}.{} | {} | {cores} threads, {} of {} GB memory free | {} GB free in {} | encodes {}",
         v.dwMajorVersion,
         v.dwMinorVersion,
         v.dwBuildNumber,
-        cards().unwrap_or_default().join(" + "),
+        cards.join(" + "),
         m.ullAvailPhys / GIB,
         m.ullTotalPhys.div_ceil(GIB),
         free / GIB,
         folder.display(),
         codecs.join(", ")
     )
-}
-
-/// The graphics cards and the versions of their drivers.
-fn cards() -> Result<Vec<String>> {
-    let mut list = vec![];
-    unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
-        for i in 0.. {
-            let Ok(card) = factory.EnumAdapters1(i) else { break };
-            let d = card.GetDesc1()?;
-            let name = String::from_utf16_lossy(&d.Description);
-            let v = card.CheckInterfaceSupport(&IDXGIDevice::IID).unwrap_or(0) as u64;
-            let version = [48, 32, 16, 0].map(|b| (v >> b & 0xffff).to_string()).join(".");
-            list.push(format!("{} driver {version}", name.trim_end_matches('\0')));
-            // One card can be there once for each program that adds screens to it.
-            list.dedup();
-        }
-    }
-    Ok(list)
 }
 
 /// The last thing that runs when something, a driver perhaps, brings the program down.

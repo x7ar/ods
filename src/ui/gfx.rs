@@ -29,6 +29,17 @@ pub fn blend(from: Color, to: Color, t: f32) -> Color {
     Color { r: part(from.r, to.r), g: part(from.g, to.g), b: part(from.b, to.b), a: part(from.a, to.a) }
 }
 
+/// How bright it looks, from 0 to 1. White and black are equally easy to read on 0.18.
+pub fn brightness(c: Color) -> f32 {
+    let part = |v: f32| ((v + 0.055) / 1.055).powf(2.4);
+    0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b)
+}
+
+/// White looks better on it than black, in thick letters.
+pub fn dark(c: Color) -> bool {
+    brightness(c) < 0.3
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
     pub x: f32,
@@ -169,6 +180,27 @@ impl Canvas {
         unsafe { self.rt.DrawLine(Vector2 { X: x, Y: y }, Vector2 { X: to_x, Y: to_y }, self.paint(c), width, None) };
     }
 
+    /// A closed shape: where it begins, and curves of two handles and an end each.
+    pub fn shape(&self, from: (f32, f32), curves: &[[(f32, f32); 3]], fill: Color, width: f32, edge: Color) {
+        let at = |(x, y)| Vector2 { X: x, Y: y };
+        let draw = || -> Result<()> {
+            unsafe {
+                let shape = self.rt.GetFactory()?.CreatePathGeometry()?;
+                let pen = shape.Open()?;
+                pen.BeginFigure(at(from), D2D1_FIGURE_BEGIN_FILLED);
+                for c in curves {
+                    pen.AddBezier(&D2D1_BEZIER_SEGMENT { point1: at(c[0]), point2: at(c[1]), point3: at(c[2]) });
+                }
+                pen.EndFigure(D2D1_FIGURE_END_CLOSED);
+                pen.Close()?;
+                self.rt.FillGeometry(&shape, self.paint(fill), None);
+                self.rt.DrawGeometry(&shape, self.paint(edge), width, None);
+                Ok(())
+            }
+        };
+        let _ = draw();
+    }
+
     /// A picture that fills the box and is cropped to it.
     pub fn image(&self, r: Rect, radius: f32, bitmap: &ID2D1Bitmap) {
         unsafe {
@@ -192,9 +224,19 @@ impl Canvas {
 
     /// A box that changes its colour from the top to the bottom.
     pub fn shade(&self, r: Rect, radius: f32, top: Color, bottom: Color) {
-        let stops = [(0.0, top), (1.0, bottom)].map(|(position, color)| D2D1_GRADIENT_STOP { position, color });
-        let line =
-            D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: r.x, Y: r.y }, endPoint: Vector2 { X: r.x, Y: r.foot() } };
+        self.blend(r, radius, &[top, bottom], (r.x, r.foot()));
+    }
+
+    /// The same from the left to the right, through any number of colours.
+    pub fn across(&self, r: Rect, radius: f32, colours: &[Color]) {
+        self.blend(r, radius, colours, (r.end(), r.y));
+    }
+
+    fn blend(&self, r: Rect, radius: f32, colours: &[Color], (x, y): (f32, f32)) {
+        let last = (colours.len() - 1) as f32;
+        let stop = |(i, c): (usize, &Color)| D2D1_GRADIENT_STOP { position: i as f32 / last, color: *c };
+        let stops: Vec<_> = colours.iter().enumerate().map(stop).collect();
+        let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: r.x, Y: r.y }, endPoint: Vector2 { X: x, Y: y } };
         unsafe {
             let Ok(stops) = self.rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
             if let Ok(brush) = self.rt.CreateLinearGradientBrush(&line, None, &stops) {

@@ -6,7 +6,7 @@ use crate::studio::model::{self, Act, Body};
 use crate::studio::music::{self, Song};
 use crate::studio::tape::{self, Tape};
 use crate::studio::window::{self, Window};
-use crate::studio::{INKS, Kind, Layer, OWN, PULSE, TO_LEFT, TO_RIGHT, TYPED, camera};
+use crate::studio::{INKS, Kind, Layer, OWN, PULSE, TO_LEFT, TO_RIGHT, TYPED, camera, colour, pad};
 use crate::ui::gfx::*;
 use crate::ui::pictures::{Pixels, decode};
 use std::collections::{HashMap, VecDeque};
@@ -110,15 +110,23 @@ fn name(code: u16) -> Option<String> {
     }
 }
 
-/// The keys that a layer of this style shows.
-pub fn codes(style: u32) -> Vec<u16> {
+/// The keys that a layer shows.
+pub fn codes(l: &Layer) -> Vec<u16> {
+    match l.kind {
+        Kind::Keys => keys(l.style),
+        Kind::Pad => pad::CODES.collect(),
+        _ => vec![],
+    }
+}
+
+fn keys(style: u32) -> Vec<u16> {
     let board = ROWS.iter().flat_map(|r| r.iter().map(|k| k.1));
     let mouse = [0x01, 0x02, 0x04, 0x05, 0x06];
     match style {
         BOARD => board.collect(),
         MOUSE => mouse.to_vec(),
         BOARD_AND_MOUSE => board.chain(mouse).collect(),
-        _ => (0x01..=0xde).filter(|c| !matches!(c, 0x03 | 0x10..=0x12)).collect(),
+        _ => (0x01..=0xde).filter(|c| !matches!(c, 0x03 | 0x10..=0x12) && !pad::CODES.contains(c)).collect(),
     }
 }
 
@@ -141,8 +149,16 @@ fn clock(wall: i64, style: u32) -> String {
 }
 
 pub fn pressed(code: u16) -> bool {
+    if pad::CODES.contains(&code) {
+        return pad::now().is_some_and(|p| p.down(code));
+    }
     // Asking for the state now needs no hook, which would slow every key press of a game down.
     unsafe { GetAsyncKeyState(code as i32) as u16 & 0x8000 != 0 }
+}
+
+/// For what is written on something of this colour.
+fn on(c: Color) -> Color {
+    rgb(if dark(c) { 0xf1f2f6 } else { 0x14151b })
 }
 
 /// Width by height that a layer keeps, whatever its size.
@@ -157,6 +173,7 @@ fn shape(l: &Layer) -> f32 {
         (Kind::Keys, BOARD) => 400.0 / 304.0,
         (Kind::Keys, MOUSE) => 150.0 / 230.0,
         (Kind::Keys, _) => 590.0 / 70.0,
+        (Kind::Pad, _) => 400.0 / 284.0,
         (Kind::Music, STRIP) => 440.0 / 64.0,
         (Kind::Music, COVER) => 300.0 / 392.0,
         (Kind::Music, _) => 440.0 / 132.0,
@@ -362,7 +379,7 @@ impl Painter {
 
     fn inside(&mut self, area: Rect, r: Rect, l: &Layer, text: &str, image: Option<ID2D1Bitmap>) {
         let small = r.w.min(r.h) / 2.0;
-        let ink = rgb(INKS[l.ink as usize % INKS.len()]);
+        let ink = rgb(colour(l.ink, &INKS));
         let edge = l.edge * 0.08 * small;
         match l.kind {
             Kind::Image | Kind::Window => match image {
@@ -391,7 +408,8 @@ impl Painter {
             // Drawn with the picture behind it.
             Kind::Blur => {}
             Kind::Camera => self.camera(r, l),
-            Kind::Keys => self.keys(r, l.style),
+            Kind::Keys => self.keys(r, l.style, ink),
+            Kind::Pad => self.pad(r, l.style, ink),
             Kind::Figure => self.figure(r, l),
             Kind::Music => self.song(r, l.style),
             Kind::Text | Kind::Clock => self.text(area, r, l, text),
@@ -422,10 +440,9 @@ impl Painter {
         let f = font(px).heavy();
         let (w, h) = c.measure(text, f, 1e5);
         let at = Rect::new(area.x + l.x * area.w, area.y + l.y * area.h, 0.0, 0.0);
-        let (words, mut ink) = (at.middle(w + 2.0, h), rgb(INKS[l.ink as usize % INKS.len()]));
+        let (words, mut ink) = (at.middle(w + 2.0, h), rgb(colour(l.ink, &INKS)));
         let look = l.style % 3;
-        let dark = INKS[l.ink as usize % INKS.len()] == 0x23262e;
-        let other = rgb(if dark { 0xffffff } else { 0x0c0d11 });
+        let other = rgb(if dark(ink) { 0xffffff } else { 0x0c0d11 });
         let runs = l.motion == TO_LEFT || l.motion == TO_RIGHT;
         let back = if look == BOXED { 0.78 } else { 0.0 };
         if back > 0.0 {
@@ -604,7 +621,7 @@ impl Painter {
         if l.edge == 0.0 {
             return;
         }
-        self.canvas.frame(r, radius, (r.w * 0.04 * l.edge).max(1.0), fade(rgb(INKS[l.ink as usize % INKS.len()]), 0.95));
+        self.canvas.frame(r, radius, (r.w * 0.04 * l.edge).max(1.0), fade(rgb(colour(l.ink, &INKS)), 0.95));
     }
 
     // ---- Keys ----
@@ -625,62 +642,166 @@ impl Painter {
         next
     }
 
-    fn key(&self, r: Rect, u: f32, text: &str, t: f32) {
+    fn key(&self, r: Rect, u: f32, text: &str, t: f32, ink: Color) {
         let c = &self.canvas;
         let r = Rect { y: r.y + t * 2.5 * u, ..r };
-        c.fill(r, 11.0 * u, blend(fade(rgb(0x14151b), 0.72), rgb(0xffffff), t));
+        c.fill(r, 11.0 * u, blend(fade(rgb(0x14151b), 0.72), ink, t));
         c.frame(r, 11.0 * u, 2.0 * u, fade(rgb(0xffffff), 0.22 + 0.5 * t));
         let size = if text.chars().count() > 1 { 17.0 } else { 24.0 };
-        c.text(r, text, font(size * u).bold(), Side::Center, blend(rgb(0xf1f2f6), rgb(0x14151b), t));
+        c.text(r, text, font(size * u).bold(), Side::Center, blend(rgb(0xf1f2f6), on(ink), t));
     }
 
-    fn keys(&mut self, r: Rect, style: u32) {
+    fn keys(&mut self, r: Rect, style: u32, ink: Color) {
         let u = r.h / [304.0, 304.0, 230.0, 70.0][style.min(3) as usize];
         if style == LATEST {
-            return self.chips(r, u);
+            return self.chips(r, u, ink);
         }
         if style != MOUSE {
             for (i, row) in ROWS.iter().enumerate() {
                 let mut x = r.x;
                 for (name, code, w) in *row {
                     let t = self.lit(*code);
-                    self.key(Rect::new(x, r.y + i as f32 * (KEY + GAP) * u, w * u, KEY * u), u, name, t);
+                    self.key(Rect::new(x, r.y + i as f32 * (KEY + GAP) * u, w * u, KEY * u), u, name, t, ink);
                     x += (w + GAP) * u;
                 }
             }
         }
         if style != BOARD {
-            self.mouse(Rect::new(r.end() - 150.0 * u, r.y + (r.h - 230.0 * u) / 2.0, 150.0 * u, 230.0 * u), u);
+            self.mouse(Rect::new(r.end() - 150.0 * u, r.y + (r.h - 230.0 * u) / 2.0, 150.0 * u, 230.0 * u), u, ink);
         }
     }
 
-    fn mouse(&mut self, r: Rect, u: f32) {
+    /// A controller of no particular make. Its letters come with the sticks where Xbox has them, its
+    /// signs with those of PlayStation.
+    fn pad(&mut self, r: Rect, style: u32, ink: Color) {
+        let axes = match &self.tape {
+            Some((tape, t)) => tape.sticks(*t),
+            None => pad::now().unwrap_or_default().axes,
+        };
+        let lit: HashMap<u16, f32> = pad::CODES.map(|c| (c, self.lit(c))).collect();
+        let lit = |key: VIRTUAL_KEY| lit[&key.0];
+        let c = &self.canvas;
+        let u = r.w / 400.0;
+        let at = |x: f32, y: f32| (r.x + x * u, r.y + y * u);
+        let boxed = |x: f32, y: f32, w: f32, h: f32| Rect::new(r.x + x * u, r.y + y * u, w * u, h * u);
+        let (dark, white, off) = (fade(rgb(0x14151b), 0.78), rgb(0xffffff), rgb(0x3a3d49));
+        let line = fade(white, 0.3);
+        let shoulders =
+            [(60.0, axes[4], VK_GAMEPAD_LEFT_SHOULDER, ["LT", "L2"]), (264.0, axes[5], VK_GAMEPAD_RIGHT_SHOULDER, ["RT", "R2"])];
+        for (x, pulled, key, names) in shoulders {
+            // It fills from below, as far as it is pulled.
+            let trigger = boxed(x + 6.0, 1.0, 64.0, 34.0);
+            c.fill(trigger, 10.0 * u, dark);
+            c.clip(Rect { y: trigger.foot() - trigger.h * pulled, h: trigger.h * pulled, ..trigger });
+            c.fill(trigger, 10.0 * u, ink);
+            c.unclip();
+            c.frame(trigger, 10.0 * u, 2.0 * u, line);
+            let name = names[(style != 0) as usize];
+            c.text(trigger, name, font(14.0 * u).bold(), Side::Center, blend(rgb(0xf1f2f6), on(ink), (pulled > 0.5) as u8 as f32));
+            let bumper = boxed(x, 40.0, 76.0, 16.0);
+            c.fill(bumper, 8.0 * u, blend(dark, ink, lit(key)));
+            c.frame(bumper, 8.0 * u, 2.0 * u, line);
+        }
+        let right = [
+            [(170.0, 57.0), (230.0, 57.0), (290.0, 57.0)],
+            [(345.0, 57.0), (362.0, 84.0), (372.0, 120.0)],
+            [(384.0, 160.0), (399.0, 205.0), (397.0, 236.0)],
+            [(394.0, 280.0), (360.0, 292.0), (336.0, 264.0)],
+            [(318.0, 243.0), (304.0, 217.0), (280.0, 214.0)],
+            [(230.0, 214.0), (170.0, 214.0), (120.0, 214.0)],
+        ];
+        // The left side is the right one in a mirror, drawn backwards.
+        let mirror = |p: (f32, f32)| (400.0 - p.0, p.1);
+        let left = (1..5).rev().map(|i| [right[i][1], right[i][0], right[i - 1][2]].map(mirror));
+        let curves: Vec<_> = right.into_iter().chain(left).map(|c| c.map(|p| at(p.0, p.1))).collect();
+        c.shape(at(110.0, 57.0), &curves, dark, 2.5 * u, line);
+
+        for (x, key) in [(168.0, VK_GAMEPAD_VIEW), (208.0, VK_GAMEPAD_MENU)] {
+            c.fill(boxed(x, 92.0, 24.0, 11.0), 6.0 * u, blend(off, ink, lit(key)));
+        }
+        let (cross, stick) = if style == 0 { ((146.0, 172.0), (92.0, 112.0)) } else { ((92.0, 112.0), (146.0, 172.0)) };
+        let arms = [
+            (0.0, -1.0, VK_GAMEPAD_DPAD_UP),
+            (0.0, 1.0, VK_GAMEPAD_DPAD_DOWN),
+            (-1.0, 0.0, VK_GAMEPAD_DPAD_LEFT),
+            (1.0, 0.0, VK_GAMEPAD_DPAD_RIGHT),
+        ];
+        c.fill(boxed(cross.0 - 8.0, cross.1 - 8.0, 16.0, 16.0), 0.0, off);
+        for (x, y, key) in arms {
+            let arm = boxed(cross.0 + x * 18.0 - 9.0, cross.1 + y * 18.0 - 9.0, 18.0, 18.0);
+            c.fill(arm, 4.0 * u, blend(off, ink, lit(key)));
+        }
+        let sticks = [
+            (stick, axes[0], axes[1], VK_GAMEPAD_LEFT_THUMBSTICK_BUTTON),
+            ((254.0, 172.0), axes[2], axes[3], VK_GAMEPAD_RIGHT_THUMBSTICK_BUTTON),
+        ];
+        for (place, x, y, key) in sticks {
+            let (mx, my) = at(place.0, place.1);
+            c.circle(mx, my, 28.0 * u, fade(rgb(0x000000), 0.45));
+            c.frame(boxed(place.0 - 28.0, place.1 - 28.0, 56.0, 56.0), 28.0 * u, 2.0 * u, line);
+            let far = x.hypot(y).min(1.0);
+            // Its corners reach further than the round hole does.
+            let k = 11.0 * u * if far > 0.0 { far / x.hypot(y) } else { 0.0 };
+            let (px, py) = (mx + x * k, my - y * k);
+            c.circle(px, py, 19.0 * u, blend(blend(off, ink, far * 0.45), ink, lit(key)));
+            c.circle(px, py, 12.0 * u, fade(rgb(0x000000), 0.22));
+        }
+        let buttons =
+            [(0.0, 1.0, VK_GAMEPAD_A, "A"), (1.0, 0.0, VK_GAMEPAD_B, "B"), (-1.0, 0.0, VK_GAMEPAD_X, "X"), (0.0, -1.0, VK_GAMEPAD_Y, "Y")];
+        for (i, (x, y, key, name)) in buttons.into_iter().enumerate() {
+            let t = lit(key);
+            let b = boxed(308.0 + x * 28.0 - 16.0, 112.0 + y * 28.0 - 16.0, 32.0, 32.0);
+            c.fill(b, 16.0 * u, blend(off, ink, t));
+            let mark = blend(rgb(0xf1f2f6), on(ink), t);
+            if style == 0 {
+                c.text(b, name, font(17.0 * u).bold(), Side::Center, mark);
+                continue;
+            }
+            let (m, w) = (b.middle(13.0 * u, 13.0 * u), 2.4 * u);
+            match i {
+                0 => {
+                    c.line(m.x, m.y, m.end(), m.foot(), w, mark);
+                    c.line(m.end(), m.y, m.x, m.foot(), w, mark);
+                }
+                1 => c.frame(m.pad(-0.8 * u, -0.8 * u), 9.0 * u, w, mark),
+                2 => c.frame(m, 1.0 * u, w, mark),
+                _ => {
+                    let (top, low) = (m.y - 1.0 * u, m.foot() - 1.5 * u);
+                    let points = [(m.x + m.w / 2.0, top), (m.end() + 1.0 * u, low), (m.x - 1.0 * u, low)];
+                    let straight = [1, 2, 0].map(|i| [points[(i + 2) % 3], points[i], points[i]]);
+                    c.shape(points[0], &straight, fade(mark, 0.0), w, mark);
+                }
+            }
+        }
+    }
+
+    fn mouse(&mut self, r: Rect, u: f32, ink: Color) {
         let [l, m, right, back, next] = [0x01, 0x04, 0x02, 0x05, 0x06].map(|c| self.lit(c));
         let c = &self.canvas;
         let (dark, white) = (fade(rgb(0x14151b), 0.72), rgb(0xffffff));
         c.fill(r, 72.0 * u, dark);
         c.round_clip(r, 72.0 * u);
         let mut top = Rect { h: 96.0 * u, ..r };
-        c.fill(top.left(74.0 * u), 0.0, fade(white, l));
-        c.fill(top.right(74.0 * u), 0.0, fade(white, right));
+        c.fill(top.left(74.0 * u), 0.0, fade(ink, l));
+        c.fill(top.right(74.0 * u), 0.0, fade(ink, right));
         c.unround();
         let line = fade(white, 0.28);
         c.line(r.x, r.y + 97.0 * u, r.end(), r.y + 97.0 * u, 2.0 * u, line);
         c.line(r.x + 75.0 * u, r.y, r.x + 75.0 * u, r.y + 97.0 * u, 2.0 * u, line);
         c.frame(r, 72.0 * u, 2.5 * u, line);
         let wheel = Rect::new(r.x + 64.0 * u, r.y + 30.0 * u, 22.0 * u, 44.0 * u);
-        c.fill(wheel, 11.0 * u, blend(rgb(0x3a3d49), white, m));
+        c.fill(wheel, 11.0 * u, blend(rgb(0x3a3d49), ink, m));
         c.frame(wheel, 11.0 * u, 2.0 * u, line);
         for (i, t) in [next, back].into_iter().enumerate() {
             let side = Rect::new(r.x - 5.0 * u, r.y + (108.0 + 42.0 * i as f32) * u, 13.0 * u, 36.0 * u);
-            c.fill(side, 6.0 * u, blend(rgb(0x3a3d49), white, t));
+            c.fill(side, 6.0 * u, blend(rgb(0x3a3d49), ink, t));
         }
     }
 
     /// The keys pressed last, the newest at the end.
-    fn chips(&mut self, r: Rect, u: f32) {
+    fn chips(&mut self, r: Rect, u: f32, lit: Color) {
         let now = self.now;
-        for code in codes(LATEST) {
+        for code in keys(LATEST) {
             let (is, old) = (self.down(code), self.latest.iter().rposition(|k| k.0 == code && k.2));
             match old {
                 Some(i) if is => self.latest[i].1 = now,
@@ -701,7 +822,7 @@ impl Painter {
             row.right(GAP * u);
             let c = &self.canvas;
             let a = ((1.6 - (now - since)) * 2.5).clamp(0.0, 1.0);
-            let (back, ink) = if *held { (rgb(0xffffff), rgb(0x14151b)) } else { (fade(rgb(0x14151b), 0.78), rgb(0xf1f2f6)) };
+            let (back, ink) = if *held { (lit, on(lit)) } else { (fade(rgb(0x14151b), 0.78), rgb(0xf1f2f6)) };
             c.fill(at.pad(0.0, 4.0 * u), 12.0 * u, fade(back, a));
             c.text(at, &text, font(24.0 * u).bold(), Side::Center, fade(ink, a));
         }
@@ -754,7 +875,7 @@ impl Painter {
             let Ok(b) = self.over(&f.texture) else { return };
             self.figure = Some((f, b));
         }
-        let c = rgb(INKS[l.ink as usize % INKS.len()]);
+        let c = rgb(colour(l.ink, &INKS));
         let pose = Pose {
             time: act.time,
             mouth: act.mouth,
@@ -1144,6 +1265,30 @@ mod tests {
         assert!((120..136).contains(&at(5.0, 180.0, &places[1])));
         // Turned, its corner is above its middle, and nothing is where the corner was.
         assert_eq!((at(512.0, 180.0 - 40.0, &places[2]), at(512.0 - 29.0, 180.0 - 29.0, &places[2])), (255, 0));
+    }
+
+    /// Both looks of a controller next to each other, with buttons held. RECORDER_PAD keeps the picture.
+    #[test]
+    fn a_controller_shows_what_is_held() {
+        let held = [VK_GAMEPAD_A, VK_GAMEPAD_Y, VK_GAMEPAD_LEFT_SHOULDER, VK_GAMEPAD_DPAD_LEFT, VK_GAMEPAD_RIGHT_THUMBSTICK_BUTTON];
+        let tape = Tape::still(&held.map(|k| k.0), [0.7, 0.7, 0.0, 0.0, 1.0, 0.3]);
+        let one = |x: f32, style, ink| Layer { x, style, ink, y: 0.5, size: 0.5, ..Layer::new(1, Kind::Pad, "") };
+        let layers = [one(0.25, 0, 0), one(0.75, 1, crate::studio::ink(0xff2080, &INKS))];
+        let (mut sheet, places) = Sheet::new(&layers, &Arc::new(tape), (1600, 568)).unwrap();
+        let pixels = sheet.draw(0.0).unwrap();
+        if let Ok(file) = std::env::var("RECORDER_PAD") {
+            std::fs::write(format!("{file}-{}x{}.bgra", sheet.size.0, sheet.size.1), &pixels).unwrap();
+        }
+        // A place on the drawing, which is twice as large as its own measure.
+        let at = |i: usize, x: u32, y: u32| {
+            let p = places[i].as_ref().unwrap();
+            let (x, y) = (i as u32 * 800 + x * 2 - p.video.0 + p.sheet.0, y * 2 - p.video.1 + p.sheet.1);
+            let k = (y * sheet.size.0 + x) as usize * 4;
+            [pixels[k + 2], pixels[k + 1], pixels[k]]
+        };
+        // The lowest of the four buttons, beside its sign, and the right one.
+        assert_eq!([at(0, 308, 153), at(1, 308, 153)], [[255; 3], [255, 32, 128]]);
+        assert!(at(0, 336, 125)[0] < 100);
     }
 
     /// Lays everything over a plain picture and looks at the result. With RECORDER_SHOT set to a

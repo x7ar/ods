@@ -2,6 +2,7 @@
 //! Frames never leave the graphics card, and nothing is composed or previewed.
 use crate::config::{Codec, Config};
 use crate::record::audio::{self, Block, RATE, now};
+use crate::record::card::{self, Card};
 use crate::record::codec::Receiver;
 use crate::record::screens::compositor;
 use crate::record::store::Cmd;
@@ -16,14 +17,14 @@ use windows::Graphics::Capture::*;
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::{HMODULE, RECT};
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_IGNORE;
-use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::WinRT::Direct3D11::*;
 use windows::Win32::System::WinRT::Graphics::Capture::*;
@@ -227,6 +228,28 @@ impl Writer {
         }
     }
 
+    /// What the encoder calls itself, for the log.
+    fn name(&self) -> String {
+        let ask = || -> Result<String> {
+            unsafe {
+                let writer: IMFSinkWriterEx = self.apart.as_ref().unwrap_or(&self.sink).cast()?;
+                for i in 0.. {
+                    let (mut kind, mut found) = (GUID::zeroed(), None);
+                    writer.GetTransformForStream(0, i, Some(&mut kind), &mut found)?;
+                    if let (MFT_CATEGORY_VIDEO_ENCODER, Some(t)) = (kind, found) {
+                        let (mut text, mut n) = (PWSTR::null(), 0);
+                        t.GetAttributes()?.GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut text, &mut n)?;
+                        let name = text.to_string().unwrap_or_default();
+                        CoTaskMemFree(Some(text.0 as _));
+                        return Ok(name);
+                    }
+                }
+            }
+            Ok(String::new())
+        };
+        ask().unwrap_or_else(|_| "an encoder without a name".into())
+    }
+
     /// Makes the next frame a key frame. Without support for this they come every ten seconds.
     fn force_key(&self) {
         if let Some(e) = &self.encoder {
@@ -342,33 +365,39 @@ fn capture(
     let Job { monitor, screen, rect, refresh, fps, codec, ref cfg, ref stop, ref key, ref out, .. } = *job;
     let pressed = now();
     unsafe {
-        let (mut d, mut c) = (None, None);
-        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
-        D3D11CreateDevice(
-            None,
-            D3D_DRIVER_TYPE_HARDWARE,
-            HMODULE::default(),
-            flags,
-            None,
-            D3D11_SDK_VERSION,
-            Some(&mut d),
-            None,
-            Some(&mut c),
-        )?;
-        let (d, c): (ID3D11Device, ID3D11DeviceContext) = (d.unwrap(), c.unwrap());
-        // The encoder uses the device from its own threads.
-        let _ = c.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
         crate::record::screens::raise_gpu_priority();
 
-        let dev: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&d.cast::<IDXGIDevice>()?)?.cast()?;
         let mut drawn_by = compositor();
         let mut shown = item(monitor, stop)?;
         let mut size = shown.Size()?;
         let (w, h) = (size.Width as u32, size.Height as u32);
         let picture_size = if (1..h).contains(&cfg.height) { ((w * cfg.height / h) & !1, cfg.height & !1) } else { (w & !1, h & !1) };
 
-        let mut converter = Converter::new(&d, &c, size, picture_size, fps)?;
-        let writer = Writer::new(out.clone(), &d, picture_size, fps, (codec, cfg.quality), ready.recv().unwrap_or(0))?;
+        let tracks = ready.recv().unwrap_or(0);
+        let make = |card: Option<&Card>| -> Result<_> {
+            let (d, c) = card::device(card)?;
+            // The encoder uses the device from its own threads.
+            let _ = c.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
+            let converter = Converter::new(&d, &c, size, picture_size, fps)?;
+            let writer = Writer::new(out.clone(), &d, picture_size, fps, (codec, cfg.quality), tracks)?;
+            Ok((d, c, converter, writer))
+        };
+        let chosen = card::find(&cfg.card);
+        if chosen.is_none() && !cfg.card.is_empty() {
+            crate::log(&format!("screen {screen}: no graphics card {}, taking any", cfg.card));
+        }
+        // A card that cannot do it must not cost the user the recording.
+        let (d, c, mut converter, writer) = match make(chosen.as_ref()) {
+            Err(e) if chosen.is_some() => {
+                crate::log(&format!("screen {screen}: {} cannot record ({e}), taking any", cfg.card));
+                make(None)?
+            }
+            made => made?,
+        };
+        let on = d.cast::<IDXGIDevice>()?;
+        let card = String::from_utf16_lossy(&on.GetAdapter()?.GetDesc()?.Description);
+        crate::log(&format!("screen {screen}: on {} with {}", card.trim_end_matches('\0'), writer.name()));
+        let dev: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&on)?.cast()?;
 
         // Skipping refreshes we would not record is what keeps the game fast. One refresh of
         // slack makes sure every tick below still finds a new frame.

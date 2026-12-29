@@ -48,13 +48,7 @@ pub fn show(app: &App) {
         _ => Light::Off,
     });
     let mut state = STATE.lock().unwrap();
-    state.0 = c.overlay.then(|| Shown {
-        corner: c.corner,
-        accent: crate::ui::ACCENTS[c.accent as usize],
-        level: c.voice_level,
-        mic: c.mic,
-        screens: screens.collect(),
-    });
+    state.0 = c.overlay.then(|| Shown { corner: c.corner, accent: c.accent, level: c.voice_level, mic: c.mic, screens: screens.collect() });
     if state.0.is_some() && !state.1 {
         state.1 = true;
         std::thread::spawn(|| {

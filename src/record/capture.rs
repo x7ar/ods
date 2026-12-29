@@ -36,7 +36,7 @@ impl Capture {
         let (out, input) = mpsc::channel();
         let (stop, key, kept) = (Arc::default(), Arc::default(), Arc::<Kept>::default());
         // The settings may come from a computer with another graphics card.
-        let codec = if codec::available().contains(&cfg.codec) { cfg.codec } else { Codec::H264 };
+        let codec = if codec::available(&cfg.card).contains(&cfg.codec) { cfg.codec } else { Codec::H264 };
         let job = video::Job {
             codec,
             monitor: screen.monitor,

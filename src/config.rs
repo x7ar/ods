@@ -254,6 +254,8 @@ pub struct Config {
     pub fps: Vec<u32>,
     pub quality: u32,
     pub codec: Codec,
+    /// Name of the graphics card that records, or empty for the one Windows takes.
+    pub card: String,
     /// Pictures taller than this are made smaller; 0 keeps the screen's own size.
     pub height: u32,
     pub cursor: bool,
@@ -306,8 +308,9 @@ pub struct Config {
     pub voice_level: u32,
     pub english: bool,
     pub light: bool,
-    /// Index of the window's highlight colour.
+    /// The window's highlight colour, and its background if the user has chosen one.
     pub accent: u32,
+    pub back: Option<u32>,
 }
 
 /// The user's Videos folder, wherever Windows keeps it.
@@ -335,6 +338,7 @@ impl Default for Config {
             fps: vec![60, 30],
             quality: 70,
             codec: Codec::H264,
+            card: String::new(),
             height: 0,
             cursor: true,
             mic: true,
@@ -365,12 +369,19 @@ impl Default for Config {
             voice_level: 40,
             english: false,
             light: false,
-            accent: 0,
+            accent: ACCENTS[0],
+            back: None,
         }
     }
 }
 
-pub const ACCENTS: u32 = 5;
+pub const ACCENTS: [u32; 5] = [0xffb547, 0x4fd1b5, 0x7ab2ff, 0xb99aff, 0x8fd873];
+
+/// `#ffb547`
+fn colour(text: &str) -> Option<u32> {
+    let digits = text.strip_prefix('#').filter(|d| d.len() == 6 && d.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    u32::from_str_radix(digits, 16).ok()
+}
 
 impl Config {
     pub fn load(path: &Path) -> Result<Config, String> {
@@ -413,6 +424,7 @@ impl Config {
             ("إطارات كل شاشة بالترتيب، وآخر رقم للباقي", "fps", numbers(&self.fps)),
             ("الجودة من 1 إلى 100 (أعلى = أوضح وحجم أكبر)", "quality", self.quality.to_string()),
             ("الترميز: h264 أو hevc أو av1", "codec", codec.into()),
+            ("كرت الشاشة اللي يصوّر، وفاضي يعني تلقائي", "card", self.card.clone()),
             ("أعلى ارتفاع للصورة، و0 يعني نفس الشاشة", "height", self.height.to_string()),
             ("", "cursor", yes(self.cursor).into()),
             ("", "mic", yes(self.mic).into()),
@@ -452,7 +464,8 @@ impl Config {
             ("", "voice_level", self.voice_level.to_string()),
             ("اللغة: ar أو en", "language", if self.english { "en" } else { "ar" }.into()),
             ("شكل النافذة", "light", yes(self.light).into()),
-            ("", "accent", self.accent.to_string()),
+            ("لون البرنامج ولون خلفيته، مثل #ffb547. الخلفية - يعني العادية", "accent", format!("#{:06x}", self.accent)),
+            ("", "back", self.back.map_or("-".into(), |c| format!("#{c:06x}"))),
         ]
         .iter()
         .map(|(note, key, value)| if note.is_empty() { format!("{key} = {value}\n") } else { format!("# {note}\n{key} = {value}\n") })
@@ -470,7 +483,17 @@ impl Config {
             let folder = (!c.replay_ram).then(|| c.folder.clone());
             let mic = (c.mic, c.mic_device.clone(), c.mic_mode);
             // Programs change their group on the fly, but the number of tracks is fixed.
-            (c.screen_fps(index), (c.quality, c.codec), c.height, c.cursor, mic, c.route.groups.len(), c.replay_ram, folder, c.layers_apart)
+            (
+                c.screen_fps(index),
+                (c.quality, c.codec, c.card.clone()),
+                c.height,
+                c.cursor,
+                mic,
+                c.route.groups.len(),
+                c.replay_ram,
+                folder,
+                c.layers_apart,
+            )
         };
         part(self) == part(o)
     }
@@ -517,6 +540,7 @@ impl Config {
             "fps" if !v.is_empty() => self.fps = v.split(',').map(|s| number(s, 10, 240)).collect::<Result<_, _>>()?,
             "quality" => self.quality = number(v, 1, 100)?,
             "codec" => self.codec = Codec::ALL.iter().find(|c| c.1 == v).ok_or_else(bad)?.0,
+            "card" => self.card = v.into(),
             "height" => self.height = number(v, 0, 4320)?,
             "cursor" => self.cursor = yes()?,
             "mic" => self.mic = yes()?,
@@ -559,7 +583,9 @@ impl Config {
             "voice_level" => self.voice_level = number(v, 0, 100)?,
             "language" => self.english = ["ar", "en"].iter().position(|l| *l == v).ok_or_else(bad)? == 1,
             "light" => self.light = yes()?,
-            "accent" => self.accent = number(v, 0, ACCENTS - 1)?,
+            // Before 1.8 it was the number of a ready one.
+            "accent" => self.accent = v.parse().ok().and_then(|i: usize| ACCENTS.get(i).copied()).or(colour(v)).ok_or_else(bad)?,
+            "back" => self.back = if v == "-" { None } else { Some(colour(v).ok_or_else(bad)?) },
             _ => return Err(bad()),
         }
         Ok(())
@@ -578,6 +604,7 @@ mod tests {
         assert_eq!((c.route.group("a.exe"), c.route.group("B.exe"), c.route.group("c.exe")), (Some(1), Some(1), Some(0)));
         assert_eq!((c.screen_fps(0), c.screen_fps(3), c.hotkeys, c.quality), (30, 30, vec![Key::f(5)], d.quality));
         assert_eq!([0, 1, 2].map(|i| d.screen_fps(i)), [60, 30, 30]);
+        assert_eq!(["0", "4", "#0000ff"].map(|c| Config::parse(&format!("accent = {c}")).unwrap().accent), [ACCENTS[0], ACCENTS[4], 0xff]);
         assert_eq!(Config::parse("trophy = no").unwrap().sound_saved, chime::SOFT);
         for bad in [
             "groups =",
@@ -596,6 +623,10 @@ mod tests {
             "folder = here",
             "replay = 1",
             "mic_mode = 5.1",
+            "accent = 5",
+            "accent = #12345",
+            "back = #+12345",
+            "back = red",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }
@@ -629,11 +660,14 @@ mod tests {
             "record_keys = none, Alt+F9",
             "mic_mode = left",
             "codec = hevc",
+            "card = NVIDIA GeForce RTX 3070",
             "sound_volume = 0",
             "sound_saved = صوت 2",
             "sound_stop = trophy",
             "updates = no",
             "skip_version = 1.5.0",
+            "accent = #0A00ff",
+            "back = #102030",
         ] {
             c.set(line).unwrap();
         }
