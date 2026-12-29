@@ -58,6 +58,9 @@ impl Games {
             let name = name(&String::from_utf16_lossy(&title[..n]), exe);
             if let Some(i) = screens().iter().position(|s| s.monitor == monitor.0 as isize) {
                 self.seen.resize(self.seen.len().max(i + 1), None);
+                if self.on(i, 60) != Some(&name) {
+                    crate::log(&format!("{name} ({exe}) is in front on screen {}, filling it: {full}", i + 1));
+                }
                 self.seen[i] = Some((name, now()));
             }
         }

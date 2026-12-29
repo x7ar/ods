@@ -1410,7 +1410,7 @@ pub fn push(app: &App) {
     reveal();
 }
 
-fn free_space(folder: &Path) -> Option<u64> {
+pub fn free_space(folder: &Path) -> Option<u64> {
     let mut free = 0;
     let existing = folder.ancestors().find(|p| p.exists())?;
     unsafe { GetDiskFreeSpaceExW(&HSTRING::from(existing), Some(&mut free), None, None) }.ok()?;

@@ -527,6 +527,8 @@ pub fn export(mut job: Job) {
     CANCEL.store(false, SeqCst);
     std::thread::spawn(move || {
         job.snap();
+        let begin = std::time::Instant::now();
+        crate::log(&format!("export of {} begins", job.file.display()));
         let result = render(&job);
         EXPORTING.store(false, SeqCst);
         let result = match result {
@@ -535,7 +537,10 @@ pub fn export(mut job: Job) {
                 crate::log(&format!("export: {e}"));
                 Err(Some(e))
             }
-            Ok(name) => Ok(name),
+            Ok(name) => {
+                crate::log(&format!("exported {name} in {:.1} s", begin.elapsed().as_secs_f32()));
+                Ok(name)
+            }
         };
         ui::later(move |u| u.exported(result, job.small));
     });

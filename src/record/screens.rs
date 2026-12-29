@@ -4,7 +4,7 @@ use windows::Wdk::Graphics::Direct3D::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Threading::GetCurrentProcess;
-use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, MONITORINFOF_PRIMARY};
 use windows::core::*;
 
 pub struct Screen {
@@ -46,6 +46,14 @@ pub fn taken_over(screen: &Screen) -> bool {
         let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: a.hAdapter });
         taken
     }
+}
+
+/// The process that draws the desktop (dwm.exe), unless it is just starting. When it begins anew, captures
+/// from before go on without an error but never get another picture.
+pub fn compositor() -> Option<u32> {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(FindWindowW(w!("Dwm"), None).ok()?, Some(&mut pid)) };
+    (pid != 0).then_some(pid)
 }
 
 /// Screens in hotkey order: the primary one first, then left to right.

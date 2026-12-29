@@ -386,6 +386,12 @@ impl Config {
         std::fs::write(&new, self.to_text()).and_then(|_| std::fs::rename(&new, path)).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// Every setting on a line of its own, for the log. Of the layers only their number, since the user writes in them.
+    pub fn lines(&self) -> Vec<String> {
+        let line = |l: &str| if l.starts_with("layers = ") { format!("layers = {}", self.layers.len()) } else { l.to_string() };
+        self.to_text().lines().filter(|l| !l.starts_with('#')).map(line).collect()
+    }
+
     fn to_text(&self) -> String {
         let yes = |b| if b { "yes" } else { "no" };
         let numbers = |list: &[u32]| list.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");

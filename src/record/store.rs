@@ -1,7 +1,7 @@
 //! One thread per captured screen: receives the encoder's stream, keeps the last minutes of it for
 //! instant replays, and writes recordings. Both use the same encoded picture and sound, so a
 //! replay costs nothing beyond its storage.
-use crate::record::audio::track_names;
+use crate::record::audio::{now, track_names};
 use crate::record::codec::Picture;
 use crate::record::mp4::{Fragment, Header, Mp4File, Splitter};
 use std::collections::VecDeque;
@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 const SECOND: i64 = 10_000_000;
 
@@ -191,6 +192,10 @@ pub fn run(
                             tape(&path, screen, o + a, o + b);
                         }));
                     }
+                    if let Some(r) = &r {
+                        let length = r.shows.map_or(0, |s| (s.1 - s.0) / SECOND);
+                        crate::log(&format!("screen {screen}: recording ended after {length} s, {}", r.path.display()));
+                    }
                     let file = r.and_then(|r| r.file);
                     if let Err(e) = done.and(file.map_or(Ok(()), Mp4File::finish)) {
                         event(Event::Trouble(say!("توقف التسجيل: {e}", "The recording stopped: {e}")));
@@ -225,20 +230,30 @@ pub fn run(
         let end = ring.back().map_or(0, |f| f.0.end);
         kept.time.store(ring.front().map_or(0, |f| end - f.0.start), Relaxed);
         kept.bytes.store(ring.iter().map(|f| f.0.bytes()).sum(), Relaxed);
-        for (path, seconds, _) in saves.extract_if(.., |s| ended || keep == 0 || s.2 <= end) {
+        for (path, seconds, asked) in saves.extract_if(.., |s| ended || keep == 0 || s.2 <= end) {
             let from = end - seconds as i64 * SECOND;
             let list: Vec<Piece> = ring.iter().skip(first(&ring, from)).cloned().collect();
             let (header, names, event, origin) = (header.clone(), track_names(), event.clone(), origin.unwrap_or(0));
+            let waited = (now() - origin - asked) / 10_000;
             // Copying gigabytes must not hold up the recording.
             threads.push(std::thread::spawn(move || {
+                let begin = Instant::now();
                 let done = if list.is_empty() {
                     Err(crate::lang::tr("ما فيه شي محفوظ للحين").to_string())
                 } else {
                     write(&path, header, names, &list).map_err(|e| e.to_string())
                 };
                 if let (Ok(()), Some(a), Some(b)) = (&done, list.first(), list.last()) {
+                    let wrote = begin.elapsed().as_millis();
                     let _ = wasapi::initialize_mta().ok();
                     tape(&path, screen, origin + a.0.start, origin + b.0.end);
+                    crate::log(&format!(
+                        "screen {screen}: saved {}, {} s and {} MB. The encoder took {waited} ms, writing {wrote} ms, layers {} ms",
+                        path.display(),
+                        (b.0.end - a.0.start) / SECOND,
+                        list.iter().map(|f| f.0.bytes()).sum::<u64>() >> 20,
+                        begin.elapsed().as_millis() - wrote
+                    ));
                 }
                 event(Event::Saved(done.map(|_| path)));
             }));

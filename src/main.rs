@@ -7,6 +7,7 @@ mod chime;
 mod config;
 mod editor;
 mod games;
+mod journal;
 mod record;
 mod studio;
 mod ui;
@@ -15,13 +16,13 @@ mod update;
 use chime::When;
 use config::{Config, Key, Replay};
 use editor::{export, page};
+pub use journal::log;
 use lang::tr;
 use record::audio::{self, now};
 use record::capture::Capture;
 use record::mp4;
 use record::screens::{screens, taken_over};
 use record::store::{self, Event};
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use ui::{note, overlay, pages};
@@ -94,8 +95,9 @@ pub struct App {
     listening: bool,
     /// Clips that are being written.
     saving: usize,
-    /// Screens whose clips were written meanwhile, counted from 1.
+    /// Screens whose clips were written meanwhile, counted from 1, if the user was not told at once.
     saved: Vec<u32>,
+    late: bool,
     /// `DARK`, as it was last acted on.
     dark: bool,
     /// Do not start captures by ourselves before this time, after one failed.
@@ -114,13 +116,6 @@ pub fn beside_program(name: &str) -> PathBuf {
 fn stamp() -> String {
     let t = unsafe { GetLocalTime() };
     format!("{:04}-{:02}-{:02}_{:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
-}
-
-pub fn log(text: &str) {
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(beside_program("recorder.log")) {
-        // One write per line, so two screens logging at once do not mix.
-        let _ = f.write_all(format!("{} {text}\n", stamp()).as_bytes());
-    }
 }
 
 impl App {
@@ -142,6 +137,7 @@ impl App {
         let event = move |e| post(WM_EVENT, 0, Box::into_raw(Box::new(e)) as isize);
         let capture = Capture::start(index, screen, &self.cfg, event, move || post(WM_ENDED, index, 0));
         capture.keep(if self.keeps(index) { self.cfg.replay_seconds } else { 0 });
+        log(&format!("screen {}: starting, with its last {} s kept: {}", index + 1, self.cfg.replay_seconds, self.keeps(index)));
         self.captures[index] = Some(capture);
         true
     }
@@ -197,6 +193,7 @@ impl App {
         }
         // shortcut: a game that opens after its recording began is not in the name.
         let path = self.new_file(index, "", 10);
+        log(&format!("screen {}: recording to {}", index + 1, path.display()));
         if let Some(c) = &mut self.captures[index] {
             c.record(path);
         }
@@ -231,6 +228,20 @@ impl App {
             return self.notify(hwnd, &text);
         }
         self.saving += on.len();
+        for i in &on {
+            log(&format!("screen {}: asked to save its last {} s", i + 1, self.cfg.replay_seconds));
+        }
+        // What is kept waits safely on the disk or in memory, so the user hears at once that it is theirs, and
+        // the file is put together behind the game. Should that fail after all, they hear of that as well.
+        let kept: Vec<_> = on.iter().filter_map(|i| self.captures[*i].as_ref()).map(|c| &c.kept).collect();
+        let shortest = kept.iter().map(|k| k.time.load(Relaxed)).min().unwrap_or(0);
+        let room = ui::free_space(&self.cfg.folder).is_none_or(|free| free / 2 > kept.iter().map(|k| k.bytes.load(Relaxed)).sum());
+        if shortest > 0 && room && !self.late {
+            let seconds = (shortest as f64 / 1e7).min(self.cfg.replay_seconds as f64);
+            self.tell_saved(on.iter().map(|i| *i as u32 + 1).collect(), seconds);
+        } else {
+            self.late = true;
+        }
         self.played.look(&self.cfg.route, &self.cfg.games);
         for i in on {
             let path = self.new_file(i, "_replay", self.cfg.replay_seconds);
@@ -238,6 +249,22 @@ impl App {
                 c.save(path, self.cfg.replay_seconds);
             }
         }
+    }
+
+    /// Says that the last `seconds` of these screens, counted from 1, are saved.
+    fn tell_saved(&self, mut which: Vec<u32>, seconds: f64) {
+        self.chime(When::Saved);
+        // Right after the start there is less than the whole length.
+        let had = pages::last(if seconds < 60.0 { seconds.round() } else { (seconds / 30.0).round() * 30.0 } as u32);
+        which.sort();
+        which.dedup();
+        let which: Vec<_> = which.iter().map(u32::to_string).collect();
+        let which = which.join(if lang::english() { " and " } else { " و" });
+        if self.cfg.notes {
+            note::show(note::SAVED, say!("الشاشة {which} · {had}", "Screen {which} · {had}"), &self.cfg);
+        }
+        ui::toast(&say!("الشاشة {which}: انحفظ {had}", "Screen {which}: saved the {had}"));
+        log(&format!("told the user that screen {which} is saved"));
     }
 
     /// `ago` is how many seconds back a game still counts.
@@ -255,28 +282,22 @@ impl App {
     fn event(&mut self, hwnd: HWND, event: Event) {
         match event {
             Event::Saved(Ok(path)) => {
-                log(&format!("saved {}", path.display()));
                 self.saving = self.saving.saturating_sub(1);
-                self.saved.extend(path.file_name().and_then(|n| ui::describe(&n.to_string_lossy()).1));
-                if self.saving == 0 {
-                    self.chime(When::Saved);
-                    // Right after the start there is less than the whole length.
-                    let had = mp4::info(&path).map_or(self.cfg.replay_seconds as f64, |i| i.seconds);
-                    let had = pages::last(if had < 60.0 { had.round() } else { (had / 30.0).round() * 30.0 } as u32);
-                    let mut which = std::mem::take(&mut self.saved);
-                    which.sort();
-                    which.dedup();
-                    let which: Vec<_> = which.iter().map(u32::to_string).collect();
-                    let which = which.join(if lang::english() { " and " } else { " و" });
-                    let text = say!("الشاشة {which}: انحفظ {had}", "Screen {which}: saved the {had}");
-                    if self.cfg.notes {
-                        note::show(note::SAVED, say!("الشاشة {which} · {had}", "Screen {which} · {had}"), &self.cfg);
+                if self.late {
+                    self.saved.extend(path.file_name().and_then(|n| ui::describe(&n.to_string_lossy()).1));
+                    if self.saving == 0 {
+                        let had = mp4::info(&path).map_or(self.cfg.replay_seconds as f64, |i| i.seconds);
+                        let which = std::mem::take(&mut self.saved);
+                        self.tell_saved(which, had);
+                        self.late = false;
                     }
-                    ui::toast(&text);
                 }
             }
             Event::Saved(Err(e)) => {
                 self.saving = self.saving.saturating_sub(1);
+                if self.saving == 0 {
+                    (self.late, self.saved) = (false, vec![]);
+                }
                 self.notify(hwnd, &say!("ما انحفظ المقطع: {e}", "The clip was not saved: {e}"));
             }
             Event::Trouble(e) => self.notify(hwnd, &e),
@@ -325,6 +346,7 @@ impl App {
         if game.is_some() == self.game.is_some() {
             return;
         }
+        log(&format!("listed game: {}", game.as_deref().unwrap_or("closed")));
         self.game = game;
         self.follow(hwnd);
         ui::push(self);
@@ -368,6 +390,7 @@ impl App {
         if let Err(e) = done.and_then(|_| new.save(&beside_program(SETTINGS))) {
             return self.notify(hwnd, &say!("ما انحفظ الإعداد: {e}", "The setting was not saved: {e}"));
         }
+        journal::changes(&self.cfg, &new).iter().for_each(|c| log(c));
         let old = std::mem::replace(&mut self.cfg, new);
         if (&old.route, old.mic_volume) != (&self.cfg.route, self.cfg.mic_volume) {
             audio::set_route(&self.cfg.route, self.cfg.mic_volume);
@@ -413,11 +436,11 @@ impl App {
             "set" => self.set(hwnd, rest),
             "update" => self.update(hwnd, rest),
             "folder" => self.open_folder(),
+            "log" => show_file(&beside_program(journal::FILE)),
             "open" => _ = file().map(|f| open(&f)),
             "reveal" => {
                 if let Some(f) = file() {
-                    let select = format!("/select,\"{}\"", f.display());
-                    unsafe { ShellExecuteW(None, None, w!("explorer.exe"), &HSTRING::from(select), None, SW_SHOWNORMAL) };
+                    show_file(&f);
                 }
             }
             "delete" => {
@@ -517,6 +540,7 @@ impl App {
                     );
                     self.tray(hwnd, NIM_MODIFY, Some(&text));
                 }
+                log(&format!("version {} is out", new.version));
                 self.update = Some(new);
             }
             update::News::Looked(Ok(None), true) => ui::toast("عندك آخر نسخة."),
@@ -546,6 +570,7 @@ impl App {
             }
             _ => {
                 if let Some(new) = self.update.clone() {
+                    log(&format!("updating to {}", new.version));
                     self.updating = true;
                     update::install(new, tell(hwnd));
                 }
@@ -690,6 +715,12 @@ fn no_screen(index: usize) -> String {
     say!("ما فيه شاشة رقم {}", "There is no screen {}", index + 1)
 }
 
+/// Opens the folder of a file with the file selected.
+fn show_file(path: &std::path::Path) {
+    let select = format!("/select,\"{}\"", path.display());
+    unsafe { ShellExecuteW(None, None, w!("explorer.exe"), &HSTRING::from(select), None, SW_SHOWNORMAL) };
+}
+
 fn open(path: &std::path::Path) {
     unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(path), None, None, SW_SHOWNORMAL) };
 }
@@ -697,6 +728,7 @@ fn open(path: &std::path::Path) {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // Windows is shutting down: finish the files while it still lets us.
     if msg == WM_ENDSESSION && w.0 != 0 {
+        log("Windows is shutting down");
         unsafe { SendMessageW(hwnd, WM_CLOSE, None, None) };
         return LRESULT(0);
     }
@@ -733,7 +765,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     }
     if msg == WM_POWERBROADCAST && w.0 as u32 == PBT_POWERSETTINGCHANGE {
         // Only this one setting was asked for: 0 is off, 1 on, 2 dimmed. The timer acts on it.
-        DARK.store(unsafe { (*(l.0 as *const POWERBROADCAST_SETTING)).Data[0] } == 0, Relaxed);
+        let state = unsafe { (*(l.0 as *const POWERBROADCAST_SETTING)).Data[0] };
+        log(&format!("Windows turned the screens {}", ["off", "on", "dim"].get(state as usize).unwrap_or(&"?")));
+        DARK.store(state == 0, Relaxed);
+        return LRESULT(1);
+    }
+    if msg == WM_POWERBROADCAST && [PBT_APMSUSPEND, PBT_APMRESUMEAUTOMATIC].contains(&(w.0 as u32)) {
+        log(if w.0 as u32 == PBT_APMSUSPEND { "the computer goes to sleep" } else { "the computer woke up" });
         return LRESULT(1);
     }
     if msg == WM_SCRIPT {
@@ -794,12 +832,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             // The taskbar started after us (at logon) or restarted, and has lost the icon.
             m if m == TASKBAR.get() => app.tray(hwnd, NIM_ADD, None),
             WM_DISPLAYCHANGE => {
+                log(&format!("screens changed: {}", journal::describe(&screens())));
                 app.follow(hwnd);
                 ui::push(app);
             }
             WM_CLOSE => {
+                log("closing");
                 app.stop_all();
                 app.tray(hwnd, NIM_DELETE, None);
+                log("closed");
                 unsafe { PostQuitMessage(0) };
             }
             _ => return false,
@@ -874,6 +915,7 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
+        journal::begin(&cfg, &screens());
         export::tidy();
         store::tidy(&cfg.folder);
         studio::tape::tidy(&cfg.folder);
@@ -890,6 +932,7 @@ fn main() -> Result<()> {
             captures: vec![],
             saving: 0,
             saved: vec![],
+            late: false,
             dark: false,
             paused: None,
             failed: 0,

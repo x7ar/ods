@@ -1051,13 +1051,18 @@ impl Ui {
                     let mut c = u.section(col, "التشغيل", 1);
                     u.switch(&mut c, "autostart", cfg.autostart, "افتح مع ويندوز", "يشتغل بهدوء جنب الساعة بدون هذي النافذة.");
                     col.top(18.0);
-                    let mut c = u.section(col, "التحديث", 2);
+                    let mut c = u.section(col, "التحديث", 3);
                     let mut row = u.row(&mut c, "نسختك", &format!("\u{200e}{}", crate::update::VERSION));
                     let w = u.fit(false, "دوّر على تحديث");
                     if u.button(id("look", 0), row.left(w), None, "دوّر على تحديث", Look::Plain) {
                         u.send("update look");
                     }
                     u.switch(&mut c, "updates", cfg.updates, "دوّر لحاله مرة باليوم", "يسأل GitHub بس، وما يحدّث إلا إذا وافقت.");
+                    let mut row = u.row(&mut c, "سجل البرنامج", "أرسله إذا صارت مشكلة. فيه أسماء البرامج والمقاطع.");
+                    let w = u.fit(false, "ورّني الملف");
+                    if u.button(id("log", 0), row.left(w), None, "ورّني الملف", Look::Plain) {
+                        u.send("log");
+                    }
                 }
             }
         });

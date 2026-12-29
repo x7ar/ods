@@ -1,6 +1,6 @@
 //! The window of another program, or a whole screen, as a picture for the layers.
 use crate::record::audio::processes;
-use crate::record::screens::{Screen, screens};
+use crate::record::screens::{Screen, compositor, screens};
 use windows::Foundation::TimeSpan;
 use windows::Graphics::Capture::*;
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
@@ -32,6 +32,8 @@ pub struct Window {
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     size: SizeInt32,
+    /// Who drew the desktop as it began.
+    compositor: Option<u32>,
     /// The newest picture. The pool does not use its texture again while this is here.
     frame: Option<Direct3D11CaptureFrame>,
 }
@@ -58,6 +60,7 @@ fn find(exe: &str) -> Option<HWND> {
 impl Window {
     pub fn open(device: &ID3D11Device, name: &str) -> Result<Window> {
         let missing = || Error::new(E_INVALIDARG, "no such window");
+        let compositor = compositor();
         unsafe {
             let make = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
             let (item, hwnd): (GraphicsCaptureItem, _) = if name.starts_with(SCREEN) {
@@ -75,13 +78,14 @@ impl Window {
             session.SetIsCursorCaptureEnabled(false)?;
             session.SetMinUpdateInterval(TimeSpan { Duration: 300_000 })?;
             session.StartCapture()?;
-            Ok(Window { hwnd, device, pool, session, size, frame: None })
+            Ok(Window { hwnd, device, pool, session, size, compositor, frame: None })
         }
     }
 
-    /// Whether the window is still there. One that is minimised has no picture.
+    /// Whether the window is still there and has a picture, which a minimised one does not.
     pub fn there(&self) -> bool {
-        self.hwnd.is_none_or(|h| unsafe { IsWindow(Some(h)).as_bool() && !IsIconic(h).as_bool() })
+        let same = compositor().is_none_or(|c| self.compositor == Some(c));
+        same && self.hwnd.is_none_or(|h| unsafe { IsWindow(Some(h)).as_bool() && !IsIconic(h).as_bool() })
     }
 
     /// The newest picture, if there is one that was not asked for before.

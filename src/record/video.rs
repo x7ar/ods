@@ -3,6 +3,7 @@
 use crate::config::{Codec, Config};
 use crate::record::audio::{self, Block, RATE, now};
 use crate::record::codec::Receiver;
+use crate::record::screens::compositor;
 use crate::record::store::Cmd;
 use crate::studio::{self, hide::Watcher, paint::Stage, tape};
 use crate::ui::gfx::Rect;
@@ -283,6 +284,37 @@ fn on_picture([left, top, right, bottom]: [i32; 4], screen: RECT, size: SizeInt3
     (r.w > 0.0 && r.h > 0.0).then_some(r)
 }
 
+/// The screen to capture. `stop` is set when it goes away.
+fn item(monitor: isize, stop: &Arc<AtomicBool>) -> Result<GraphicsCaptureItem> {
+    let make = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+    let item: GraphicsCaptureItem = unsafe { make.CreateForMonitor(HMONITOR(monitor as _))? };
+    let gone = stop.clone();
+    item.Closed(&TypedEventHandler::new(move |_, _| {
+        gone.store(true, Relaxed);
+        Ok(())
+    }))?;
+    Ok(item)
+}
+
+const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
+
+/// Begins to take its pictures, `every` so often at most.
+fn begin(
+    dev: &IDirect3DDevice,
+    item: &GraphicsCaptureItem,
+    size: SizeInt32,
+    cursor: bool,
+    every: i64,
+) -> Result<(Direct3D11CaptureFramePool, GraphicsCaptureSession)> {
+    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(dev, FORMAT, BUFFERS, size)?;
+    let session = pool.CreateCaptureSession(item)?;
+    session.SetIsBorderRequired(false)?;
+    session.SetIsCursorCaptureEnabled(cursor)?;
+    session.SetMinUpdateInterval(TimeSpan { Duration: every })?;
+    session.StartCapture()?;
+    Ok((pool, session))
+}
+
 /// Captures until `stop` is set or the screen goes away.
 pub fn run(job: &Job) -> Result<()> {
     let _ = wasapi::initialize_mta().ok();
@@ -329,30 +361,21 @@ fn capture(
         crate::record::screens::raise_gpu_priority();
 
         let dev: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&d.cast::<IDXGIDevice>()?)?.cast()?;
-        let item: GraphicsCaptureItem =
-            factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForMonitor(HMONITOR(monitor as _))?;
-        let mut size = item.Size()?;
+        let mut drawn_by = compositor();
+        let mut shown = item(monitor, stop)?;
+        let mut size = shown.Size()?;
         let (w, h) = (size.Width as u32, size.Height as u32);
         let picture_size = if (1..h).contains(&cfg.height) { ((w * cfg.height / h) & !1, cfg.height & !1) } else { (w & !1, h & !1) };
-        let gone = stop.clone();
-        item.Closed(&TypedEventHandler::new(move |_, _| {
-            gone.store(true, Relaxed);
-            Ok(())
-        }))?;
 
         let mut converter = Converter::new(&d, &c, size, picture_size, fps)?;
         let writer = Writer::new(out.clone(), &d, picture_size, fps, (codec, cfg.quality), ready.recv().unwrap_or(0))?;
 
-        let format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&dev, format, BUFFERS, size)?;
-        let session = pool.CreateCaptureSession(&item)?;
-        session.SetIsBorderRequired(false)?;
-        session.SetIsCursorCaptureEnabled(cfg.cursor)?;
         // Skipping refreshes we would not record is what keeps the game fast. One refresh of
         // slack makes sure every tick below still finds a new frame.
         let step = SECOND / fps as i64;
-        session.SetMinUpdateInterval(TimeSpan { Duration: (step - SECOND / refresh.max(1) as i64 - 5000).max(10_000) })?;
-        session.StartCapture()?;
+        let every = (step - SECOND / refresh.max(1) as i64 - 5000).max(10_000);
+        let (mut pool, mut session) = begin(&dev, &shown, size, cfg.cursor, every)?;
+        let mut next_check = 0;
 
         let mut t0 = None;
         // The stream stores durations, not times, so a frame is only written once the next one shows
@@ -370,7 +393,9 @@ fn capture(
         let mut pending: Option<(IMFSample, i64)> = None;
         let mut picture = None;
         let (mut written, mut dropped) = (0u64, 0u64);
-        let begin = now();
+        // For the log: when it last said how things go, what there was then, and the slowest round since.
+        let (mut said, mut had, mut slowest) = (now(), (0, 0), 0);
+        let origin = now();
         let mut tick = 0;
         // What is laid over the picture. As long as that is nothing, there is no stage.
         let mut set = studio::now();
@@ -386,10 +411,26 @@ fn capture(
         // The newest picture without anything on it.
         let mut plain: Option<Direct3D11CaptureFrame> = None;
         while !stop.load(Relaxed) {
-            tick = tick.max((now() - begin) / step) + 1;
-            std::thread::sleep(Duration::from_nanos((begin + tick * step - now()).max(0) as u64 * 100));
+            tick = tick.max((now() - origin) / step) + 1;
+            std::thread::sleep(Duration::from_nanos((origin + tick * step - now()).max(0) as u64 * 100));
 
             let mut fresh = false;
+            if now() > next_check {
+                next_check = now() + SECOND;
+                let by = compositor();
+                if by.is_some() && by != drawn_by {
+                    // Only the source of the pictures is new: the last minutes and the recording go on.
+                    match item(monitor, stop).and_then(|i| Ok((begin(&dev, &i, size, cfg.cursor, every)?, i))) {
+                        Ok(new) => {
+                            let _ = (plain.take().map(|f| f.Close()), session.Close(), pool.Close());
+                            ((pool, session), shown) = new;
+                            drawn_by = by;
+                            crate::log(&format!("screen {screen}: Windows began to draw the desktop anew, and so did the capture"));
+                        }
+                        Err(e) => crate::log(&format!("screen {screen}: not captured anew yet: {}", e.message())),
+                    }
+                }
+            }
             let mut frame: Option<Direct3D11CaptureFrame> = None;
             while let Ok(f) = pool.TryGetNextFrame() {
                 if let Some(old) = frame.replace(f) {
@@ -404,7 +445,7 @@ fn capture(
             }
             let layers: Vec<&studio::Layer> =
                 set.layers.iter().filter(|l| l.on && l.screen == screen && !(set.apart && l.apart())).collect();
-            let time = begin + tick * step;
+            let time = origin + tick * step;
             if let Some(f) = frame {
                 if let Some(old) = plain.take() {
                     old.Close()?;
@@ -415,7 +456,7 @@ fn capture(
                     // add black bars if a different aspect ratio ever matters.
                     size = now_size;
                     f.Close()?;
-                    pool.Recreate(&dev, format, BUFFERS, size)?;
+                    pool.Recreate(&dev, FORMAT, BUFFERS, size)?;
                     converter = Converter::new(&d, &c, size, picture_size, fps)?;
                     stage = None;
                 } else {
@@ -481,7 +522,13 @@ fn capture(
                     writer.video(&s, clock(start), clock(start + time - t) - clock(start))?;
                 } else {
                     t0 = Some(time);
-                    crate::log(&format!("screen started after {} ms", (time - pressed) / 10_000));
+                    crate::log(&format!(
+                        "screen {screen}: started after {} ms, {}x{} at {fps} fps, {codec:?}, quality {}",
+                        (time - pressed) / 10_000,
+                        picture_size.0,
+                        picture_size.1,
+                        cfg.quality
+                    ));
                     let _ = out.send(Cmd::Origin(time));
                     let _ = t0_tx.send(time);
                 }
@@ -489,6 +536,19 @@ fn capture(
             }
             for b in blocks.try_iter() {
                 writer.audio(&b)?;
+            }
+            slowest = slowest.max(now() - time);
+            // Trouble is told within a minute. Otherwise a line now and then shows that pictures still come.
+            let bad = dropped > had.1 || slowest > SECOND / 10;
+            if now() - said > if bad { 60 } else { 600 } * SECOND {
+                crate::log(&format!(
+                    "screen {screen}: {} new pictures and {} lost in {} s, slowest round {} ms",
+                    written - had.0,
+                    dropped - had.1,
+                    (now() - said) / SECOND,
+                    slowest / 10_000
+                ));
+                (said, had, slowest) = (now(), (written, dropped), 0);
             }
         }
         if let (Some((s, t)), Some(start)) = (&pending, t0) {
@@ -502,11 +562,13 @@ fn capture(
         }
         session.Close()?;
         pool.Close()?;
+        // Held until here: it is what tells that the screen went away.
+        drop(shown);
         if t0.is_none() {
             // Stopped before the first picture: finishing an empty stream is an error.
             return Ok(());
         }
-        crate::log(&format!("screen stopped: {written} frames, {dropped} dropped"));
+        crate::log(&format!("screen {screen}: stopped, {written} pictures, {dropped} lost"));
         if let Some(p) = &writer.apart {
             p.Finalize()?;
         }
