@@ -19,10 +19,46 @@ const BACKWARD: char = '\u{eb9e}';
 const FORWARD: char = '\u{eb9d}';
 pub const LOUD: char = '\u{e767}';
 const MUTE: char = '\u{e74f}';
+const BACKWARD_ONE: char = '\u{e76b}';
+const FORWARD_ONE: char = '\u{e76c}';
 const FULL: char = '\u{e740}';
 const SMALL_AGAIN: char = '\u{e73f}';
 /// How long the buttons stay over a full screen without the mouse.
 const STAY: f32 = 2.2;
+
+const TUNE: char = '\u{e9e9}';
+/// What can be chosen in a click; the keys go through the same.
+const SPEEDS: [f64; 7] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+
+/// How a clip is shown. The file stays as it is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Tune {
+    speed: f64,
+    repeat: bool,
+    /// Brightness, contrast and colour, from 0 to 1. The middle leaves the picture alone.
+    picture: [f32; 3],
+}
+
+impl Tune {
+    pub const PLAIN: Tune = Tune { speed: 1.0, repeat: false, picture: [0.5; 3] };
+
+    /// What each colour becomes: a line for each of red, green, blue and opacity, and one that is added.
+    fn matrix(&self) -> [[f32; 4]; 5] {
+        let [light, contrast, colour] = self.picture;
+        // Twice as strong at one end, and gone (colour) or half as strong (contrast) at the other.
+        let (contrast, colour) = (4f32.powf(contrast - 0.5), colour * 2.0);
+        let add = (light - 0.5) * 0.8 + 0.5 - 0.5 * contrast;
+        let mut m = [[0.0; 4]; 5];
+        for (from, share) in [0.2126, 0.7152, 0.0722].into_iter().enumerate() {
+            for (to, cell) in m[from][..3].iter_mut().enumerate() {
+                *cell = contrast * (share * (1.0 - colour) + if from == to { colour } else { 0.0 });
+            }
+        }
+        m[3][3] = 1.0;
+        m[4] = [add, add, add, 0.0];
+        m
+    }
+}
 
 pub struct Watch {
     pub name: String,
@@ -30,6 +66,8 @@ pub struct Watch {
     /// Width by height.
     ratio: f32,
     seconds: f64,
+    /// How long one picture stays.
+    frame: f64,
     player: Player,
     /// What was arranged for this clip, if it is not a part of the video.
     layers: Vec<Layer>,
@@ -50,6 +88,12 @@ impl Watch {
 
     fn seek(&self, t: f64) {
         self.player.seek(t.clamp(0.0, (self.seconds - 0.05).max(0.0)));
+    }
+
+    /// Goes on by this many pictures, or back.
+    fn step(&self, by: f64) {
+        self.player.pause();
+        self.seek(self.player.time() + by * self.frame);
     }
 
     fn play(&self) {
@@ -75,6 +119,16 @@ fn beside(names: &[&str], name: &str, by: isize) -> Option<String> {
     names.get(at).map(|n| n.to_string())
 }
 
+fn speed_name(speed: f64) -> String {
+    format!("{speed}x")
+}
+
+/// The next speed above (1) or below (-1) this one.
+fn faster(speed: f64, by: isize) -> f64 {
+    let at = SPEEDS.iter().position(|s| *s == speed).unwrap_or(3);
+    SPEEDS[at.saturating_add_signed(by).min(SPEEDS.len() - 1)]
+}
+
 impl Ui {
     pub fn watch(&mut self, name: &str) {
         let Some(file) = recording(&self.state.cfg.folder, name) else { return self.toast("التسجيل مو موجود.") };
@@ -93,6 +147,8 @@ impl Ui {
         let player = Player::new(&file, sounds, &self.s.device, self.hwnd);
         player.parts(vec![(0.0, info.seconds)]);
         player.volumes(vec![self.loud()]);
+        player.speed(self.tune.speed);
+        player.repeat(self.tune.repeat);
         player.play();
         let bytes = file.metadata().map_or(0, |m| m.len());
         let painter = if layers.is_empty() { None } else { Painter::new(&self.s.device, &self.s.context).ok() };
@@ -101,6 +157,7 @@ impl Ui {
             pic: Pic::Clip(file, bytes),
             ratio: info.width as f32 / info.height.max(1) as f32,
             seconds: info.seconds,
+            frame: 1.0 / info.fps.max(1) as f64,
             player,
             layers,
             tape,
@@ -144,11 +201,19 @@ impl Ui {
         self.plain(|u| u.screening(&mut w, view, full));
 
         let near = self.input.inside && controls.has(self.input.x, self.input.y);
-        let shown = !full || !w.player.playing() || w.held.is_some() || near || w.moved.elapsed().as_secs_f32() < STAY;
+        let shown = !full
+            || !w.player.playing()
+            || w.held.is_some()
+            || self.open == id("watch-tune", 0)
+            || near
+            || w.moved.elapsed().as_secs_f32() < STAY;
         let there = self.ease(id("watch-shown", 0), shown as u8 as f32);
         if there > 0.01 {
             self.g().veil(there);
             to = self.watch_controls(&mut w, controls, full).or(to);
+            if self.open == id("watch-tune", 0) {
+                self.tuning(&w, controls);
+            }
             self.g().unround();
         }
         self.no_cursor = full && !shown;
@@ -203,7 +268,10 @@ impl Ui {
         let corner = if full { 0.0 } else { 14.0 };
         self.g().fill(view, corner, rgb(0));
         if let Some(b) = w.player.frame().and_then(|t| self.s.video(&t).ok()).or(still) {
-            self.g().image(view, corner, &b);
+            let changed = self.tune.picture != Tune::PLAIN.picture;
+            if !changed || self.s.coloured(view, corner, &b, &self.tune.matrix()).is_err() {
+                self.g().image(view, corner, &b);
+            }
         }
         if let Some(p) = &mut w.painter {
             p.tape = Some((w.tape.clone(), w.player.time()));
@@ -274,7 +342,13 @@ impl Ui {
         let mut mid = row.middle(292.0, 46.0);
         row = row.middle(row.w, 40.0);
         let time = format!("{} / {}", clock(now as i64), clock(w.seconds.round() as i64));
-        self.g().text(row.left(140.0), &time, font(15.0).bold(), Side::Left, self.th.text);
+        self.g().text(row.left(118.0), &time, font(15.0).bold(), Side::Left, self.th.text);
+        let plain = self.tune == Tune::PLAIN;
+        let name = if self.tune.speed == 1.0 { "تعديلات".into() } else { speed_name(self.tune.speed) };
+        let look = if plain { Look::Plain } else { Look::Accent };
+        if self.button(id("watch-tune", 1), row.left(self.fit(true, &name)), Some(TUNE), &name, look) {
+            self.open = if self.open == 0 { id("watch-tune", 0) } else { 0 };
+        }
 
         let names: Vec<&str> = self.state.clips.iter().map(|c| c.name.as_str()).collect();
         let beside = [-1, 1].map(|by| beside(&names, &w.name, by));
@@ -321,6 +395,70 @@ impl Ui {
         to
     }
 
+    fn set_speed(&mut self, w: &Watch, to: f64) {
+        self.tune.speed = to;
+        w.player.speed(to);
+    }
+
+    /// The panel over the buttons: how the clip is played and what the picture looks like.
+    fn tuning(&mut self, w: &Watch, controls: Rect) {
+        let th = self.th;
+        let all = Rect::new(controls.x + 24.0, (controls.y - 366.0).max(4.0), 440.0, 362.0);
+        // Clicks beside the controls must not reach the video.
+        self.hit(id("watch-tune", 2), all);
+        self.cursor = IDC_ARROW;
+        // The panels of the pages can be seen through.
+        self.g().fill(all, 18.0, th.bg);
+        self.g().fill(all, 18.0, th.panel);
+        self.g().frame(all, 18.0, 1.0, th.line);
+        let mut c = all.pad(18.0, 14.0);
+        let mut head = c.top(32.0);
+        if self.tune != Tune::PLAIN
+            && self.button(id("watch-tune", 3), head.left(self.fit(false, "رجّع الأصل")), None, "رجّع الأصل", Look::Quiet)
+        {
+            self.tune = Tune::PLAIN;
+            w.player.speed(1.0);
+            w.player.repeat(false);
+        }
+        self.label(head, "السرعة", font(15.0).bold(), th.text);
+        c.top(6.0);
+        // The slowest is on the left, as time runs from there.
+        let names: Vec<String> = SPEEDS.iter().rev().map(|s| speed_name(*s)).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let now = SPEEDS.iter().rev().position(|s| *s == self.tune.speed);
+        if let Some(i) = self.choice(id("watch-speed", 0), c.top(40.0), &names, now) {
+            self.set_speed(w, SPEEDS[SPEEDS.len() - 1 - i]);
+        }
+        c.top(12.0);
+        for (i, name) in ["الإضاءة", "التباين", "الألوان"].into_iter().enumerate() {
+            let mut row = c.top(38.0);
+            self.label(row.right(90.0), name, font(14.0).bold(), th.text);
+            let value = self.tune.picture[i];
+            let shown = format!("{:+.0}", (value - 0.5) * 200.0);
+            self.g().text(row.left(46.0), if value == 0.5 { "0" } else { &shown }, SMALL, Side::Left, th.muted);
+            if let Some((v, _)) = self.slider(id("watch-picture", i), row.pad(8.0, 0.0), value) {
+                // Easy to put back into the middle.
+                self.tune.picture[i] = if (v - 0.5).abs() < 0.025 { 0.5 } else { v };
+            }
+        }
+        c.top(6.0);
+        let mut row = c.top(40.0);
+        if self.toggle(id("watch-repeat", 0), row.left(46.0), self.tune.repeat) {
+            self.tune.repeat ^= true;
+            w.player.repeat(self.tune.repeat);
+        }
+        self.label(row, "كرر المقطع", font(14.0).bold(), th.text);
+        let mut row = c.top(40.0);
+        for (i, icon, by) in [(0, BACKWARD_ONE, -1.0), (1, FORWARD_ONE, 1.0)] {
+            if self.button(id("watch-step", i), row.left(46.0).middle(42.0, 34.0), Some(icon), "", Look::Plain) {
+                w.step(by);
+            }
+            row.left(6.0);
+        }
+        self.label(row, "صورة صورة", font(14.0).bold(), th.text);
+        self.label(c, "للمشاهدة بس، ما يغير الملف.", SMALL, th.muted);
+    }
+
     fn watch_bar(&mut self, w: &Watch, mut bar: Rect) -> Option<To> {
         self.caption(&mut bar);
         bar.right(14.0);
@@ -361,6 +499,10 @@ impl Ui {
                 self.quiet ^= true;
                 w.player.volumes(vec![self.loud()]);
             }
+            VK_OEM_COMMA => w.step(-1.0),
+            VK_OEM_PERIOD => w.step(1.0),
+            VK_OEM_MINUS | VK_SUBTRACT => self.set_speed(w, faster(self.tune.speed, -1)),
+            VK_OEM_PLUS | VK_ADD => self.set_speed(w, faster(self.tune.speed, 1)),
             VK_F | VK_F11 => self.turn_full(),
             VK_ESCAPE if self.full.is_some() => self.turn_full(),
             VK_ESCAPE | VK_BACK => to = Some(To::Back),
@@ -382,6 +524,21 @@ enum To {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_and_speeds_can_be_changed() {
+        let paint = |picture, c: [f32; 3]| {
+            let m = Tune { picture, ..Tune::PLAIN }.matrix();
+            [0, 1, 2].map(|to| ((0..3).map(|from| c[from] * m[from][to]).sum::<f32>() + m[4][to]) * 100.0).map(|v| v.round())
+        };
+        let red = [0.8, 0.2, 0.2];
+        assert_eq!(paint([0.5; 3], red), [80.0, 20.0, 20.0]);
+        assert_eq!(paint([1.0, 0.5, 0.5], red), [120.0, 60.0, 60.0]);
+        // The middle grey stays where it is, whatever the contrast.
+        assert_eq!((paint([0.5, 1.0, 0.5], [0.5; 3]), paint([0.5, 1.0, 0.5], red)), ([50.0; 3], [110.0, -10.0, -10.0]));
+        assert_eq!(paint([0.5, 0.5, 0.0], red), [33.0; 3]);
+        assert_eq!([faster(1.0, 1), faster(1.0, -1), faster(2.0, 1), faster(0.25, -1)], [1.25, 0.75, 2.0, 0.25]);
+    }
 
     #[test]
     fn neighbours_and_places() {

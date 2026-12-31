@@ -417,6 +417,13 @@ const TABLE: &[(&str, &str)] = &[
     ("حاول مرة ثانية", "Try again"),
     // The studio, the editor, notes and the player since 1.7.
     ("رجوع", "Back"),
+    ("تعديلات", "Adjust"),
+    ("الإضاءة", "Brightness"),
+    ("التباين", "Contrast"),
+    ("الألوان", "Colour"),
+    ("كرر المقطع", "Repeat the clip"),
+    ("صورة صورة", "Picture by picture"),
+    ("للمشاهدة بس، ما يغير الملف.", "Only for watching. The file stays as it is."),
     ("ملء الشاشة", "Full screen"),
     ("صغّر", "Exit full screen"),
     ("افتحه ببرنامج ثاني", "Open in another app"),

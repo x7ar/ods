@@ -8,7 +8,7 @@ use crate::lang::tr;
 use crate::record::sessions::{Processes, Sessions, choose, parent};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering::Relaxed};
-use std::sync::{Arc, RwLock, mpsc};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::time::Duration;
 use wasapi::{
     AudioCaptureClient, AudioClient, Device, DeviceEnumerator, Direction, Handle, SampleType, StreamMode, WasapiError, WaveFormat,
@@ -23,6 +23,9 @@ pub const RATE: i64 = 48000;
 const LATENCY: i64 = RATE / 10;
 /// How many frames the encoder gets at once. AAC works in blocks of 1024.
 const BATCH: i64 = 4096;
+/// How long to sleep between two looks at what Windows has recorded. With 40 ms the times that Windows
+/// gives for the pieces are so far off that the sound jumps to and fro.
+const PAUSE: Duration = Duration::from_millis(20);
 /// Clock differences smaller than this are ignored, so audio stays continuous.
 const TOLERANCE: i64 = RATE * 30 / 1000;
 /// How often to look for programs and microphones that came or went, in 100 ns. Windows announces
@@ -330,9 +333,68 @@ fn follow(streams: &mut Vec<Stream>, sessions: Option<&mut Sessions>, cfg: &Conf
     }
 }
 
-/// Opens every source, reports how many tracks there will be (mix included), waits for the
+/// One capture that gets the sound. Several captures share what is recorded, because recording every
+/// program once for each screen was half of the processor time that all of this took.
+struct Guest {
+    stop: Arc<AtomicBool>,
+    /// Asked for the number of tracks, once they can be recorded.
+    ready: Option<mpsc::Sender<usize>>,
+    t0: mpsc::Receiver<i64>,
+    out: mpsc::Sender<Block>,
+    /// Frames on the common clock: where its file begins, what comes next, and where it ends.
+    start: Option<i64>,
+    next: i64,
+    end: Option<i64>,
+}
+
+impl Guest {
+    /// Hands over its part of these tracks, which begin at `from`. False when it needs no more.
+    fn take(&mut self, from: i64, tracks: &[Vec<i16>]) -> bool {
+        let Some(start) = self.start else { return true };
+        let to = (from + tracks[0].len() as i64 / 2).min(self.end.unwrap_or(i64::MAX));
+        if to > self.next {
+            // Sound from before it was known where the file begins is gone, but its place is not.
+            let silence = (from.min(to) - self.next).max(0) as usize * 2;
+            let last = (to - from).max(0) as usize * 2;
+            let first = ((self.next - from).max(0) as usize * 2).min(last);
+            let part = |t: &Vec<i16>| [&vec![0; silence], &t[first..last]].concat();
+            if self.out.send(Block { start: self.next - start, tracks: tracks.iter().map(part).collect() }).is_err() {
+                return false;
+            }
+            self.next = to;
+        }
+        self.end.is_none_or(|e| self.next < e)
+    }
+}
+
+/// What captures must agree on to share their sound: the microphone, how it is recorded, and the number of groups.
+type Kind = (bool, String, MicMode, usize);
+
+/// Everything that is recording sound now, and those who get it.
+static SHARED: Mutex<Vec<(Kind, Vec<Guest>)>> = Mutex::new(vec![]);
+
+/// Reports how many tracks there will be (mix included) once every source is open, waits for the
 /// recording's start time, then sends aligned blocks until `stop`.
-pub fn run(cfg: &Config, stop: Arc<AtomicBool>, ready: mpsc::Sender<usize>, t0: mpsc::Receiver<i64>, out: mpsc::Sender<Block>) {
+pub fn join(cfg: &Config, stop: Arc<AtomicBool>, ready: mpsc::Sender<usize>, t0: mpsc::Receiver<i64>, out: mpsc::Sender<Block>) {
+    let guest = Guest { stop, ready: Some(ready), t0, out, start: None, next: 0, end: None };
+    let kind = (cfg.mic, cfg.mic_device.clone(), cfg.mic_mode, cfg.route.groups.len());
+    let mut shared = SHARED.lock().unwrap();
+    if let Some(s) = shared.iter_mut().find(|s| s.0 == kind) {
+        return s.1.push(guest);
+    }
+    shared.push((kind.clone(), vec![guest]));
+    let cfg = cfg.clone();
+    std::thread::spawn(move || {
+        if std::panic::catch_unwind(|| run(&cfg, &kind)).is_err() {
+            // Nobody may wait for sound that will never come: the pictures go on without it.
+            SHARED.lock().unwrap_or_else(|e| e.into_inner()).retain(|s| s.0 != kind);
+            SHARED.clear_poison();
+        }
+    });
+}
+
+/// Records for all guests of this kind until the last one has left.
+fn run(cfg: &Config, kind: &Kind) {
     let _ = initialize_mta().ok();
     // Every group has its track even while it is silent, so all files of one setting look alike.
     let count = cfg.route.groups.len() + 1;
@@ -342,24 +404,48 @@ pub fn run(cfg: &Config, stop: Arc<AtomicBool>, ready: mpsc::Sender<usize>, t0: 
     let mut seen = CHANGES.load(Relaxed);
     follow(&mut streams, sessions.as_mut(), cfg);
     let mut checked = now();
-    let _ = ready.send(count + 1);
-    let Ok(t0) = t0.recv() else { return };
+    let t0 = checked;
+    let frame = |time: i64| (time - t0) * RATE / 10_000_000;
 
     let mut shaper = Shaper::default();
     let mut gains = volumes(count);
     let mut sent = 0;
-    let mut last = false;
-    while !last {
-        last = stop.load(Relaxed);
-        // The last pass waits out the latency so sound reaches the final video frame.
-        std::thread::sleep(Duration::from_millis(if last { 110 } else { 20 }));
+    loop {
+        let mut leaving = false;
+        {
+            let mut shared = SHARED.lock().unwrap();
+            let at = shared.iter().position(|s| s.0 == *kind).unwrap();
+            let guests = &mut shared[at].1;
+            guests.retain_mut(|g| {
+                if let Some(ready) = g.ready.take() {
+                    let _ = ready.send(count + 1);
+                }
+                if g.start.is_none() {
+                    match g.t0.try_recv() {
+                        Ok(t) => (g.start, g.next) = (Some(frame(t)), frame(t)),
+                        // It ended before its first picture.
+                        Err(e) => return e == mpsc::TryRecvError::Empty,
+                    }
+                }
+                if g.end.is_none() && g.stop.load(Relaxed) {
+                    g.end = Some(frame(now()).max(g.next));
+                }
+                leaving |= g.end.is_some();
+                true
+            });
+            if guests.is_empty() {
+                shared.remove(at);
+                break;
+            }
+        }
+        std::thread::sleep(PAUSE);
         let changes = CHANGES.load(Relaxed);
-        if !last && (ring.swap(false, Relaxed) || changes != seen || now() - checked > FOLLOW) {
+        if ring.swap(false, Relaxed) || changes != seen || now() - checked > FOLLOW {
             seen = changes;
             follow(&mut streams, sessions.as_mut(), cfg);
             checked = now();
         }
-        let due = (now() - t0) * RATE / 10_000_000 - LATENCY;
+        let due = frame(now()) - LATENCY;
         for s in streams.iter_mut().filter(|s| !s.over) {
             if let Err(e) = s.read(t0, sent) {
                 crate::log(&format!("sound for track {} stopped: {e}", s.track + 1));
@@ -371,10 +457,10 @@ pub fn run(cfg: &Config, stop: Arc<AtomicBool>, ready: mpsc::Sender<usize>, t0: 
                 s.resync = true;
             }
         }
-        // Every write wakes the encoder of each track, so fewer and larger ones cost much less. The last
-        // pass takes what is left.
+        // Every write wakes the encoder of each track, so fewer and larger ones cost much less. Whoever
+        // is leaving does not have to wait for that.
         let frames = due - sent;
-        if frames <= 0 || frames < BATCH && !last {
+        if frames <= 0 || frames < BATCH && !leaving {
             continue;
         }
         let n = frames as usize * 2;
@@ -393,9 +479,9 @@ pub fn run(cfg: &Config, stop: Arc<AtomicBool>, ready: mpsc::Sender<usize>, t0: 
             mix.iter_mut().zip(track).for_each(|(m, v)| *m += v);
         }
         let pcm = |list: Vec<f32>| list.into_iter().map(|v| (soften(v) * 32767.0) as i16).collect();
-        let tracks = std::iter::once(mix).chain(sums).map(pcm).collect();
-        if out.send(Block { start: sent, tracks }).is_err() {
-            break;
+        let tracks: Vec<Vec<i16>> = std::iter::once(mix).chain(sums).map(pcm).collect();
+        if let Some(s) = SHARED.lock().unwrap().iter_mut().find(|s| s.0 == *kind) {
+            s.1.retain_mut(|g| g.take(sent, &tracks));
         }
         sent = due;
     }
@@ -413,6 +499,42 @@ mod tests {
         assert_eq!(place(5000, 1000, 480, 1440), (0, 480)); // far behind: drop
         assert_eq!(place(0, -200, 480, 0), (0, 200)); // recorded before the start: trim
         assert_eq!(place(0, 200, 480, 0), (200, 0)); // resync is exact
+    }
+
+    #[test]
+    fn everybody_gets_his_part_of_the_sound() {
+        let (out, input) = mpsc::channel();
+        let guest = |start| Guest {
+            stop: Default::default(),
+            ready: None,
+            t0: mpsc::channel().1,
+            out: out.clone(),
+            start,
+            next: start.unwrap_or(0),
+            end: None,
+        };
+        // Two tracks where every sample tells its place.
+        let tracks = |from: i64, n: i64| vec![(from..from + n).flat_map(|i| [i as i16; 2]).collect::<Vec<_>>(); 2];
+        let got =
+            || -> Vec<(i64, Vec<i16>)> { input.try_iter().map(|b| (b.start, b.tracks[1].iter().step_by(2).copied().collect())).collect() };
+        assert!(guest(None).take(0, &tracks(0, 10)) && got().is_empty());
+        let mut g = guest(Some(14));
+        assert!(g.take(0, &tracks(0, 10)) && got().is_empty());
+        assert!(g.take(10, &tracks(10, 8)) && g.take(18, &tracks(18, 2)));
+        assert_eq!(got(), [(0, vec![14, 15, 16, 17]), (4, vec![18, 19])]);
+        // It ends in the middle of a piece, at once or later.
+        g.end = Some(23);
+        assert!(!g.take(20, &tracks(20, 10)));
+        assert_eq!(got(), [(6, vec![20, 21, 22])]);
+        // One that came too late has silence where it missed something, and never a gap.
+        let mut g = guest(Some(5));
+        g.end = Some(100);
+        assert!(g.take(8, &tracks(8, 3)));
+        assert_eq!(got(), [(0, vec![0, 0, 0, 8, 9, 10])]);
+        let mut g = guest(Some(5));
+        g.end = Some(7);
+        assert!(!g.take(8, &tracks(8, 3)));
+        assert_eq!(got(), [(0, vec![0, 0])]);
     }
 
     #[test]

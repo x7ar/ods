@@ -518,6 +518,26 @@ impl Surface {
         }
     }
 
+    /// Like `Canvas::image`, with each colour changed by this matrix first.
+    pub fn coloured(&self, r: Rect, radius: f32, bitmap: &ID2D1Bitmap, matrix: &[[f32; 4]; 5]) -> Result<()> {
+        unsafe {
+            let made = self.context.CreateEffect(&CLSID_D2D1ColorMatrix)?;
+            made.SetInput(0, bitmap, true);
+            let bytes: Vec<u8> = matrix.as_flattened().iter().flat_map(|v| v.to_le_bytes()).collect();
+            made.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_UNKNOWN, &bytes)?;
+            let size = bitmap.GetSize();
+            let mut before = Matrix3x2::identity();
+            self.context.GetTransform(&mut before);
+            let to = Matrix3x2 { M11: r.w / size.width, M22: r.h / size.height, M31: r.x, M32: r.y, ..Matrix3x2::identity() };
+            self.canvas.round_clip(r, radius);
+            self.context.SetTransform(&(to * before));
+            self.context.DrawImage(&made.GetOutput()?, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            self.context.SetTransform(&before);
+            self.canvas.unround();
+            Ok(())
+        }
+    }
+
     /// A video frame decoded on this device, without copying it.
     pub fn video(&self, texture: &ID3D11Texture2D) -> Result<ID2D1Bitmap> {
         let how = D2D1_BITMAP_PROPERTIES1 {

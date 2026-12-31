@@ -1,5 +1,6 @@
 //! Plays a recording in the editor: every sound track with its own volume, removed parts skipped,
 //! and the picture following the sound. Windows decodes; the picture never leaves the graphics card.
+use crate::editor::stretch::Stretch;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -27,6 +28,9 @@ enum Cmd {
     Sound(usize, Sound),
     /// The stretches that are played, in seconds.
     Parts(Vec<(f64, f64)>),
+    Speed(f64),
+    /// Begin again at the end.
+    Repeat(bool),
 }
 
 #[derive(Default)]
@@ -113,6 +117,13 @@ impl Player {
     }
     pub fn parts(&self, list: Vec<(f64, f64)>) {
         self.send(Cmd::Parts(list));
+    }
+    /// 1 is as it was recorded.
+    pub fn speed(&self, to: f64) {
+        self.send(Cmd::Speed(to));
+    }
+    pub fn repeat(&self, on: bool) {
+        self.send(Cmd::Repeat(on));
     }
     pub fn playing(&self) -> bool {
         self.shared.state.lock().unwrap().playing
@@ -300,7 +311,9 @@ fn listen(sounds: Vec<Sound>, input: mpsc::Receiver<Cmd>, shared: &Shared, redra
     let mut volumes = vec![1.0f32; tracks.len()];
     let mut parts: Vec<(f64, f64)> = vec![];
     let mut out: Option<Out> = None;
-    let (mut at, mut playing) = (0.0f64, false);
+    let (mut at, mut playing, mut repeat) = (0.0f64, false, false);
+    // What is ready to be played, at the speed that is wanted.
+    let (mut stretch, mut ready) = (Stretch::new(1.0), VecDeque::<f32>::new());
     let jump = |tracks: &mut Vec<Option<Decoder>>, to: f64| tracks.iter_mut().flatten().for_each(|t| t.seek(to));
     loop {
         // While paused there is nothing to do but wait for the next command.
@@ -318,6 +331,13 @@ fn listen(sounds: Vec<Sound>, input: mpsc::Receiver<Cmd>, shared: &Shared, redra
                 Cmd::Seek(t) => to = Some(t),
                 Cmd::Volumes(v) => volumes = v,
                 Cmd::Parts(p) => parts = p,
+                Cmd::Repeat(on) => repeat = on,
+                Cmd::Speed(s) => {
+                    stretch.speed = s;
+                    if playing {
+                        to = to.or(Some(shared.state.lock().unwrap().time));
+                    }
+                }
                 Cmd::Sound(i, s) => {
                     tracks[i] = open(&s);
                     tracks[i].iter_mut().for_each(|t| t.seek(at));
@@ -330,6 +350,8 @@ fn listen(sounds: Vec<Sound>, input: mpsc::Receiver<Cmd>, shared: &Shared, redra
         }
         if let Some(t) = to {
             at = t;
+            stretch.clear();
+            ready.clear();
             if playing {
                 jump(&mut tracks, at);
                 out.get_or_insert_with(Out::open).restart();
@@ -342,35 +364,48 @@ fn listen(sounds: Vec<Sound>, input: mpsc::Receiver<Cmd>, shared: &Shared, redra
             out.iter_mut().for_each(Out::restart);
             continue;
         };
-        let mut left = room.min(RATE as usize / 20);
-        while left > 0 {
-            let Some((a, b)) = parts.iter().copied().find(|p| at < p.1 - 0.5 / RATE) else {
-                playing = false;
-                let end = parts.last().map_or(at, |p| p.1);
-                std::thread::sleep(Duration::from_secs_f64(waiting as f64 / RATE));
-                shared.set(|s| (s.playing, s.time) = (false, end));
-                device.stop();
-                redraw();
+        let room = room.min(RATE as usize / 20);
+        let mut ended = false;
+        while ready.len() < room * 2 {
+            let mut part = parts.iter().copied().find(|p| at < p.1 - 0.5 / RATE);
+            if part.is_none() && repeat {
+                part = parts.first().copied().filter(|p| p.1 - p.0 > 0.1);
+                at = part.map_or(at, |_| -1.0);
+            }
+            let Some((a, b)) = part else {
+                ended = true;
                 break;
             };
             if at < a {
                 at = a;
                 jump(&mut tracks, at);
             }
-            let n = left.min(((b - at) * RATE).ceil() as usize);
+            let wanted = ((room - ready.len() / 2) as f64 * stretch.speed).ceil();
+            let n = wanted.min(((b - at) * RATE).ceil()) as usize;
             let mut mixed = vec![0.0; n * 2];
             for (t, v) in tracks.iter_mut().zip(&volumes) {
                 if let Some(t) = t {
                     t.mix(&mut mixed, *v);
                 }
             }
-            let _ = device.write(&mixed);
+            stretch.push(&mixed, &mut ready);
             at += n as f64 / RATE;
-            left -= n;
+        }
+        let n = ready.len().min(room * 2);
+        if n > 0 {
+            let _ = device.write(&ready.drain(..n).collect::<Vec<_>>());
+        }
+        if ended && ready.is_empty() {
+            playing = false;
+            let end = parts.last().map_or(at, |p| p.1);
+            std::thread::sleep(Duration::from_secs_f64((waiting + n / 2) as f64 / RATE));
+            shared.set(|s| (s.playing, s.time) = (false, end));
+            device.stop();
+            redraw();
         }
         if playing {
             let waiting = device.room().map_or(0, |r| r.1);
-            let heard = at - waiting as f64 / RATE;
+            let heard = at - (stretch.waiting() + (waiting + ready.len() / 2) as f64 * stretch.speed) / RATE;
             shared.set(|s| {
                 // A jump that has just been asked for counts already.
                 if s.playing {

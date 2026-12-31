@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "installer"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "windows",
  "windows-core",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "ods"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "nnnoiseless",
  "serde_json",

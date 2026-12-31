@@ -2,3 +2,4 @@
 pub mod export;
 pub mod page;
 pub mod player;
+mod stretch;

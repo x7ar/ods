@@ -15,7 +15,7 @@ So I built it in Rust, and all of it is about performance. Most updates will be 
 | **Every sound its own track** | Game, call, music, browser and microphone apart. Drag a program to the group you want. Each program is recorded as loud as it is, and each group has its own level if you want it louder or quieter in the clip. |
 | **Studio** | Camera, moving texts, pictures, keys and mouse, a game controller (Xbox and PlayStation), a 3D character of your own (GLB or VRM) and the song Spotify plays. Windows and whole screens too. Drag, resize, turn and snap, and copy one screen's setup to another. Only in the recording, not in your way. |
 | **Hidden programs** | A dark box covers the programs you choose, in every recording. |
-| **Player** | Click a clip and it plays right there, also full screen. Select several to copy or delete them together. |
+| **Player** | Click a clip and it plays right there, also full screen: from 0.25x to 2x without squeaky voices, picture by picture, on repeat, and with brightness, contrast and colour of your choice. Select several to copy or delete them together. |
 | **Editor** | Cut, add text, move what the studio added, set the volume of every track and clean the noise from your voice, all with the usual shortcuts. |
 | **Made to share** | One button makes a clip small enough for Discord and copies it, so you only press Ctrl+V. Another one exports it vertically for TikTok and Shorts. |
 | **Alerts** | Five looks and six places on the screen, with a sound when a clip is saved. Use your own sounds if you like. |
@@ -53,7 +53,7 @@ Arabic and English. Written in Rust, with no web technology inside.
 | **كل صوت بمسار** | اللعبة والمكالمة والموسيقى والمتصفح والمايك، كل واحد لحاله. وتحدد مستوى كل مجموعة بالتسجيل. |
 | **الاستديو** | كاميرا، نصوص تتحرك، صور، كيبورد وماوس، كنترولر (Xbox وPlayStation)، شخصيتك الـ3D، أغنية Spotify، ونافذة برنامج أو شاشة كاملة. وتنسخ ترتيب شاشة لشاشة ثانية. تطلع بالتسجيل بس. |
 | **إخفاء البرامج** | تختار برنامج، ويتغطى مكانه بكل التسجيلات. |
-| **المشغّل** | اضغط المقطع ويشتغل بنفس البرنامج، وبملء الشاشة إذا تبي. وتحدد كذا مقطع وتنسخها أو تحذفها سوا. |
+| **المشغّل** | اضغط المقطع ويشتغل بنفس البرنامج، وبملء الشاشة إذا تبي. وزر «تعديلات» فيه السرعة من 0.25x إلى 2x بدون ما يصير الصوت كرتوني، وصورة صورة، والتكرار، والإضاءة والتباين والألوان. وتحدد كذا مقطع وتنسخها أو تحذفها سوا. |
 | **المحرر** | قص، نصوص، تحريك أشياء الاستديو، صوت كل مسار لحاله، وتنقية المايك من الإزعاج. |
 | **جاهز للمشاركة** | زر يصغّر المقطع لحد ديسكورد وينسخه، وأنت تضغط Ctrl+V بس. وزر يصدّره بالطول لتيك توك وشورتس. |
 | **التنبيهات** | خمس أشكال وست أماكن، ومعها صوت إذا انحفظ مقطع. وتقدر تحط أصواتك. |

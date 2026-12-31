@@ -282,6 +282,8 @@ pub struct Ui {
     /// How loud clips are played, and whether they are silent for now.
     volume: f32,
     quiet: bool,
+    /// How clips are played, until the program ends.
+    tune: watch::Tune,
     /// The window fills the screen; this is where it was before.
     full: Option<WINDOWPLACEMENT>,
     no_cursor: bool,
@@ -1070,6 +1072,7 @@ fn create(main: HWND) -> Result<()> {
             capturing: None,
             editor: None,
             watch: None,
+            tune: watch::Tune::PLAIN,
             volume: 1.0,
             quiet: false,
             full: None,

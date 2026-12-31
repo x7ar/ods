@@ -373,13 +373,9 @@ pub fn run(job: &Job) -> Result<()> {
     let (ready_tx, ready) = mpsc::channel();
     let (t0_tx, t0_rx) = mpsc::channel();
     let (block_tx, blocks) = mpsc::channel();
-    let sound = std::thread::spawn({
-        let (cfg, stop) = (job.cfg.clone(), audio_stop.clone());
-        move || audio::run(&cfg, stop, ready_tx, t0_rx, block_tx)
-    });
+    audio::join(&job.cfg, audio_stop.clone(), ready_tx, t0_rx, block_tx);
     let result = capture(job, &audio_stop, ready, t0_tx, blocks);
     audio_stop.store(true, Relaxed);
-    let _ = sound.join();
     result
 }
 
