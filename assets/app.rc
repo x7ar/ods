@@ -11,11 +11,13 @@ BEGIN
         BLOCK "040104B0"
         BEGIN
 #ifdef INSTALLER
-            VALUE "FileDescription", "تثبيت المسجل"
+            VALUE "FileDescription", "ODS Setup"
 #else
-            VALUE "FileDescription", "المسجل"
+            VALUE "FileDescription", "ODS"
 #endif
-            VALUE "ProductName", "المسجل"
+            VALUE "ProductName", "ODS"
+            // Programs made with .NET, which ask for this one first, would show none of them without it.
+            VALUE "FileVersion", VERSION_TEXT
             VALUE "ProductVersion", VERSION_TEXT
         END
     END

@@ -1,4 +1,4 @@
-//! recorder.log: what happened and when, so that trouble on somebody's computer can be followed from this
+//! ods.log: what happened and when, so that trouble on somebody's computer can be followed from this
 //! one file. It holds names of programs and files, but nothing the user typed into a layer.
 use crate::beside_program;
 use crate::config::{Codec, Config};
@@ -13,9 +13,9 @@ use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::SystemInformation::*;
 use windows::core::*;
 
-pub const FILE: &str = "recorder.log";
+pub const FILE: &str = "ods.log";
 /// The one before it, when that had grown too long.
-const OLD: &str = "recorder.old.log";
+const OLD: &str = "ods.old.log";
 const LONGEST: u64 = 4 << 20;
 
 pub fn log(text: &str) {
@@ -31,7 +31,7 @@ pub fn log(text: &str) {
 /// The program begins: notes what it runs on, and from now on also what makes it crash.
 pub fn begin(cfg: &Config, screens: &[Screen]) {
     shorten(&beside_program(FILE), &beside_program(OLD));
-    log(&format!("---- recorder {} begins", crate::update::VERSION));
+    log(&format!("---- ODS {} begins", crate::update::VERSION));
     std::panic::set_hook(Box::new(|p| {
         let thread = std::thread::current();
         log(&format!("PANIC in thread {}: {p}", thread.name().unwrap_or("?")));

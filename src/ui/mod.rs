@@ -996,7 +996,6 @@ impl Ui {
 
     /// The thin border belongs to Windows, but its colour should match.
     fn dress(&self) {
-        let _ = unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(crate::lang::tr("المسجل"))) };
         let dark = BOOL(!Theme::new(&self.state.cfg).light as i32);
         let _ = unsafe { DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4) };
     }
@@ -1043,7 +1042,7 @@ fn create(main: HWND) -> Result<()> {
         let (x, y) = ((GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2);
         let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
         let hwnd =
-            CreateWindowExW(WS_EX_APPWINDOW, w!("recorder-ui"), w!("المسجل"), style, x, y.max(0), w, h, None, None, Some(instance), None)?;
+            CreateWindowExW(WS_EX_APPWINDOW, w!("recorder-ui"), w!("ODS"), style, x, y.max(0), w, h, None, None, Some(instance), None)?;
         let s = match Surface::new(hwnd, GetDpiForWindow(hwnd) as f32 / 96.0) {
             Ok(s) => s,
             Err(e) => {

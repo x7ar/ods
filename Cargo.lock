@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "installer"
-version = "1.8.0"
+version = "1.8.1"
 dependencies = [
  "windows",
  "windows-core",
@@ -136,6 +136,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ods"
+version = "1.8.1"
+dependencies = [
+ "nnnoiseless",
+ "serde_json",
+ "wasapi",
+ "windows",
+ "windows-core",
+ "windows-numerics",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -198,18 +210,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "538895ccf2006b473aafbe8d72770e21038961ab67aae34f3c577485fc703a7d"
 dependencies = [
  "rustfft",
-]
-
-[[package]]
-name = "recorder"
-version = "1.8.0"
-dependencies = [
- "nnnoiseless",
- "serde_json",
- "wasapi",
- "windows",
- "windows-core",
- "windows-numerics",
 ]
 
 [[package]]

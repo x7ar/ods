@@ -86,7 +86,6 @@ const TABLE: &[(&str, &str)] = &[
     ("فيه تسجيل أو تصدير شغال. خله يخلص وبعدها حدّث.", "Something is being recorded or exported. Update once it is done."),
     ("ما قدرت أوصل لـ GitHub. تأكد من الإنترنت.", "GitHub could not be reached. Check your internet."),
     ("الملف وصل ناقص أو متغير. حاول مرة ثانية.", "The file arrived incomplete or changed. Try again."),
-    ("المسجل", "Recorder"),
     ("التسجيل مو موجود", "The recording is gone"),
     ("اكتب هنا", "Type here"),
     ("اللعبة والنظام", "Game and system"),
@@ -143,8 +142,8 @@ const TABLE: &[(&str, &str)] = &[
     ),
     ("حفظ آخر الدقايق مطفي. شغّله من الصفحة الرئيسية.", "Replay is off. Turn it on from the home page."),
     ("ما قدرت أحذف التسجيل، ممكن إنه مفتوح في برنامج ثاني.", "The recording could not be deleted. Another program may have it open."),
-    ("المسجل جاهز", "Recorder is ready"),
-    ("افتح المسجل", "Open Recorder"),
+    ("ODS جاهز", "ODS is ready"),
+    ("افتح ODS", "Open ODS"),
     ("أوقف", "Stop"),
     ("سجّل", "Record"),
     ("، الأساسية", ", main"),
@@ -374,21 +373,21 @@ const TABLE: &[(&str, &str)] = &[
     ("المكالمات", "Calls"),
     ("الموسيقى", "Music"),
     ("المتصفح", "Browser"),
-    ("المسجل يحتاج ويندوز 11.", "Recorder needs Windows 11."),
+    ("ODS يحتاج ويندوز 11.", "ODS needs Windows 11."),
     (
         "ويندوز ناقصه Media Feature Pack. ثبته من الإعدادات > النظام > الميزات الاختيارية، وبعدها حاول مرة ثانية.",
         "Windows is missing the Media Feature Pack. Install it from Settings > System > Optional features, then try again.",
     ),
     (
-        "المسجل شغال الحين. سكّره من أيقونته جنب الساعة وحاول مرة ثانية.",
-        "Recorder is running. Close it from its icon beside the clock and try again.",
+        "ODS شغال الحين. سكّره من أيقونته جنب الساعة وحاول مرة ثانية.",
+        "ODS is running. Close it from its icon beside the clock and try again.",
     ),
     ("ملف التثبيت ناقص. نزّله من جديد.", "The installer is incomplete. Download it again."),
-    ("المسار لازم يكون كامل، مثل D:\\Recorder", "The path must be complete, such as D:\\Recorder"),
-    ("المسجل مو موجود في هذا المجلد.", "Recorder is not in this folder."),
+    ("المسار لازم يكون كامل، مثل D:\\ODS", "The path must be complete, such as D:\\ODS"),
+    ("ODS مو موجود في هذا المجلد.", "ODS is not in this folder."),
     ("غيّر", "Change"),
-    ("إزالة المسجل", "Remove Recorder"),
-    ("تثبيت المسجل", "Install Recorder"),
+    ("إزالة ODS", "Remove ODS"),
+    ("تثبيت ODS", "Install ODS"),
     (
         "يحفظ آخر الدقايق من لعبك، ويسجل كل شاشة بملف لحالها.",
         "Keeps the last minutes of your game and records every screen to its own file.",
@@ -397,7 +396,7 @@ const TABLE: &[(&str, &str)] = &[
         "ينحذف البرنامج وإعداداته، والتعديلات اللي ما صدّرتها من المحرر. مقاطعك وتسجيلاتك تبقى مكانها.",
         "This removes the program, its settings and edits you have not exported. Your clips and recordings stay.",
     ),
-    ("احذف المسجل", "Remove Recorder"),
+    ("احذف ODS", "Remove ODS"),
     ("مكان البرنامج", "Where the program goes"),
     ("يشتغل لحاله أول ما يشتغل الجهاز", "Start with the computer"),
     ("أيقونة على سطح المكتب", "Icon on the desktop"),
@@ -408,13 +407,13 @@ const TABLE: &[(&str, &str)] = &[
     ("ثبّت", "Install"),
     ("ينحذف...", "Removing..."),
     ("يتثبت...", "Installing..."),
-    ("انحذف المسجل. مقاطعك باقية مكانها.", "Recorder is gone. Your clips are where they were."),
+    ("انحذف ODS. مقاطعك باقية مكانها.", "ODS is gone. Your clips are where they were."),
     (
-        "تثبّت. تلقاه في قائمة ابدأ باسم \"المسجل\"، وأيقونته تصير جنب الساعة وهو شغال.",
-        "Installed. You find Recorder in the Start menu, and its icon beside the clock while it runs.",
+        "تثبّت. تلقاه في قائمة ابدأ باسم ODS، وأيقونته تصير جنب الساعة وهو شغال.",
+        "Installed. You find ODS in the Start menu, and its icon beside the clock while it runs.",
     ),
     ("سكّر", "Close"),
-    ("شغّل المسجل", "Start Recorder"),
+    ("شغّل ODS", "Start ODS"),
     ("حاول مرة ثانية", "Try again"),
     // The studio, the editor, notes and the player since 1.7.
     ("رجوع", "Back"),
@@ -528,8 +527,8 @@ mod tests {
             include_str!("../installer/src/window.rs"),
         ];
         let arabic = |t: &String| t.chars().any(|c| matches!(c, '\u{621}'..='\u{64a}'));
-        // Parts of longer Arabic texts, and the language's own name.
-        let fine = |t: &String| t.contains('{') || ["مكالم", "العربية", " و", "آخر دقيقة", "آخر دقيقتين"].contains(&t.as_str());
+        // Parts of longer Arabic texts, the language's own name, and what the program was called before.
+        let fine = |t: &String| t.contains('{') || ["مكالم", "العربية", "المسجل", " و", "آخر دقيقة", "آخر دقيقتين"].contains(&t.as_str());
         let missing: Vec<String> = files.iter().flat_map(|f| texts(f)).filter(arabic).filter(|t| !fine(t)).collect();
         let missing: Vec<_> = missing.iter().filter(|t| !TABLE.iter().any(|r| r.0 == t.as_str())).collect();
         assert!(missing.is_empty(), "{missing:#?}");

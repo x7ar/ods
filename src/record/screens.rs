@@ -1,10 +1,13 @@
 //! The connected screens.
 use crate::log;
+use std::sync::atomic::AtomicU32;
 use windows::Wdk::Graphics::Direct3D::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::GetCurrentProcess;
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, MONITORINFOF_PRIMARY};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetCursorPos, GetWindowThreadProcessId, MONITORINFOF_PRIMARY};
 use windows::core::*;
 
 pub struct Screen {
@@ -54,6 +57,20 @@ pub fn compositor() -> Option<u32> {
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(FindWindowW(w!("Dwm"), None).ok()?, Some(&mut pid)) };
     (pid != 0).then_some(pid)
+}
+
+/// Counts up whenever Windows changed the screens or turned them on again. A capture from before can
+/// go on without an error then and never get another picture.
+pub static CHANGES: AtomicU32 = AtomicU32::new(0);
+
+/// Whether the user is doing something, with the mouse on this screen.
+pub fn used(rect: &RECT) -> bool {
+    let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
+    let mut p = POINT::default();
+    unsafe {
+        let known = GetLastInputInfo(&mut last).as_bool() && GetCursorPos(&mut p).is_ok();
+        known && GetTickCount().wrapping_sub(last.dwTime) < 1000 && PtInRect(rect, p).as_bool()
+    }
 }
 
 /// Screens in hotkey order: the primary one first, then left to right.

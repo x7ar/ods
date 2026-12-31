@@ -22,15 +22,20 @@ use windows::core::*;
 
 pub type Res<T> = std::result::Result<T, String>;
 
-const NAME: &str = "المسجل";
-const ENGLISH: &str = "Recorder";
-pub const PROGRAM: &str = "recorder.exe";
+const NAME: &str = "ODS";
+pub const PROGRAM: &str = "ods.exe";
 const REMOVER: &str = "uninstall.exe";
-const SETTINGS: &str = "recorder.ini";
+const SETTINGS: &str = "ods.ini";
+/// What the program was called up to 1.8.0: its shortcuts, and its files with their names of today.
+const OLD_NAMES: [&str; 2] = ["المسجل", "Recorder"];
+const OLD_PROGRAM: &str = "recorder.exe";
+const OLD_SETTINGS: &str = "recorder.ini";
+const OLD_LOGS: [(&str, &str); 2] = [("recorder.log", "ods.log"), ("recorder.old.log", "ods.old.log")];
+/// It keeps its old name, by which an installed version is found.
 const KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Recorder");
 /// Everything the program and this installer put in the program's folder.
-const FILES: [&str; 8] =
-    [PROGRAM, "ffmpeg.exe", "ffmpeg-LICENSE.txt", "ffmpeg-README.txt", SETTINGS, "recorder.ini.new", "recorder.log", "recorder.old.log"];
+const FILES: [&str; 9] =
+    [PROGRAM, "ffmpeg.exe", "ffmpeg-LICENSE.txt", "ffmpeg-README.txt", SETTINGS, "ods.ini.new", "ods.log", "ods.old.log", OLD_PROGRAM];
 const FOLDERS: [&str; 3] = ["edits", "edit-cache", "sounds"];
 /// Windows 11: the window's icons and the capture without a coloured border came with it.
 const OLDEST: u32 = 22000;
@@ -57,10 +62,11 @@ fn known(folder: &GUID) -> PathBuf {
 impl Plan {
     /// Where it is installed already, or the usual places.
     pub fn new() -> Plan {
-        let program = installed().unwrap_or_else(|| known(&FOLDERID_UserProgramFiles).join("Recorder"));
-        let old = fs::read_to_string(program.join(SETTINGS)).unwrap_or_default();
+        let program = installed().unwrap_or_else(|| known(&FOLDERID_UserProgramFiles).join("ODS"));
+        let read = |name| fs::read_to_string(program.join(name));
+        let old = read(SETTINGS).or_else(|_| read(OLD_SETTINGS)).unwrap_or_default();
         Plan {
-            clips: setting(&old, "folder").map_or_else(|| known(&FOLDERID_Videos).join("Recorder"), PathBuf::from),
+            clips: setting(&old, "folder").map_or_else(|| known(&FOLDERID_Videos).join("ODS"), PathBuf::from),
             autostart: setting(&old, "autostart") != Some("no"),
             english: setting(&old, "language").map_or_else(|| old.is_empty() && !arabic(), |l| l == "en"),
             program,
@@ -112,7 +118,7 @@ fn check() -> Res<()> {
     unsafe {
         let _ = RtlGetVersion(&mut v);
         if v.dwBuildNumber < OLDEST {
-            return Err(tr("المسجل يحتاج ويندوز 11.").into());
+            return Err(tr("ODS يحتاج ويندوز 11.").into());
         }
         // Windows "N" comes without it.
         if LoadLibraryExW(w!("mfreadwrite.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).is_err() {
@@ -137,9 +143,22 @@ fn close() -> Res<()> {
         if ended {
             Ok(())
         } else {
-            Err(tr("المسجل شغال الحين. سكّره من أيقونته جنب الساعة وحاول مرة ثانية.").into())
+            Err(tr("ODS شغال الحين. سكّره من أيقونته جنب الساعة وحاول مرة ثانية.").into())
         }
     }
+}
+
+/// Takes the settings over from a version before the new name. That one keeps its own until
+/// everything is in place, so it can go on if this fails.
+fn copy_old(dir: &Path) -> Res<()> {
+    let old = dir.join(OLD_SETTINGS);
+    if old.exists() { fs::copy(&old, dir.join(SETTINGS)).map(|_| ()).map_err(|e| format!("{}: {e}", old.display())) } else { Ok(()) }
+}
+
+/// What is left of that version, once this one is there.
+fn remove_old(dir: &Path) {
+    [OLD_SETTINGS, OLD_PROGRAM].iter().for_each(|f| _ = fs::remove_file(dir.join(f)));
+    OLD_LOGS.iter().for_each(|(old, new)| _ = fs::rename(dir.join(old), dir.join(new)));
 }
 
 fn shortcuts(name: &str) -> [PathBuf; 2] {
@@ -160,7 +179,7 @@ fn register(dir: &Path) -> Res<()> {
     let size: u64 = FILES.iter().filter_map(|f| fs::metadata(dir.join(f)).ok()).map(|m| m.len()).sum();
     let remover = format!("\"{}\" --uninstall", dir.join(REMOVER).display());
     let texts = [
-        (w!("DisplayName"), tr(NAME).to_string()),
+        (w!("DisplayName"), NAME.to_string()),
         (w!("DisplayVersion"), env!("CARGO_PKG_VERSION").to_string()),
         (w!("DisplayIcon"), dir.join(PROGRAM).display().to_string()),
         (w!("InstallLocation"), dir.display().to_string()),
@@ -186,7 +205,7 @@ pub fn install(plan: &Plan, mut progress: impl FnMut(f32)) -> Res<()> {
     check()?;
     let stub = pack::start(&me).map_err(|_| tr("ملف التثبيت ناقص. نزّله من جديد.").to_string())?;
     if !dir.is_absolute() || !plan.clips.is_absolute() {
-        return Err(tr("المسار لازم يكون كامل، مثل D:\\Recorder").into());
+        return Err(tr("المسار لازم يكون كامل، مثل D:\\ODS").into());
     }
     let failed = |what: &Path, e: std::io::Error| format!("{}: {e}", what.display());
     fs::create_dir_all(&plan.clips).map_err(|e| failed(&plan.clips, e))?;
@@ -207,11 +226,13 @@ pub fn install(plan: &Plan, mut progress: impl FnMut(f32)) -> Res<()> {
     let replaced = unpacked
         .map_err(|e| failed(dir, e))
         .and_then(|_| close())
+        .and_then(|_| copy_old(dir))
         .and_then(|_| new.iter().try_for_each(|n| fs::rename(n, n.with_extension("")).map_err(|e| failed(n, e))));
     if replaced.is_err() {
         new.iter().for_each(|n| _ = fs::remove_file(n));
     }
     replaced?;
+    remove_old(dir);
 
     // The remover is this program without the files.
     let program = fs::File::open(&me).and_then(|f| {
@@ -227,11 +248,11 @@ pub fn install(plan: &Plan, mut progress: impl FnMut(f32)) -> Res<()> {
     fs::write(&settings, text).map_err(|e| failed(&settings, e))?;
     // The program knows how; should it fail, it tries again whenever the user opens it.
     let _ = Command::new(dir.join(PROGRAM)).arg(if plan.autostart { "--autostart" } else { "--no-autostart" }).status();
-    // The name follows the language; an older one must not stay beside it.
-    let had = shortcuts(if plan.english { NAME } else { ENGLISH });
-    let had_desktop = had[1].exists();
-    had.iter().for_each(|s| _ = fs::remove_file(s));
-    let [menu, desktop] = shortcuts(tr(NAME));
+    // Those with an older name must not stay beside the new ones.
+    let had = OLD_NAMES.map(shortcuts);
+    let had_desktop = had.iter().any(|s| s[1].exists());
+    had.iter().flatten().for_each(|s| _ = fs::remove_file(s));
+    let [menu, desktop] = shortcuts(NAME);
     shortcut(&menu, &dir.join(PROGRAM)).map_err(|e| e.message())?;
     if plan.desktop || had_desktop {
         shortcut(&desktop, &dir.join(PROGRAM)).map_err(|e| e.message())?;
@@ -240,20 +261,22 @@ pub fn install(plan: &Plan, mut progress: impl FnMut(f32)) -> Res<()> {
 }
 
 pub fn launch(dir: &Path) {
-    let _ = Command::new(dir.join(PROGRAM)).current_dir(dir).spawn();
+    // After an update that failed, the version before the new name may still be the one there is.
+    let program = [PROGRAM, OLD_PROGRAM].map(|p| dir.join(p)).into_iter().find(|p| p.exists());
+    let _ = program.map(|p| Command::new(p).current_dir(dir).spawn());
 }
 
 /// Removes the program from the folder this remover is in. Recordings stay.
 pub fn uninstall() -> Res<()> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = me.parent().filter(|d| d.join(PROGRAM).exists()).ok_or(tr("المسجل مو موجود في هذا المجلد."))?;
+    let dir = me.parent().filter(|d| d.join(PROGRAM).exists()).ok_or(tr("ODS مو موجود في هذا المجلد."))?;
     close()?;
     let _ = Command::new(dir.join(PROGRAM)).arg("--no-autostart").status();
     fs::remove_file(dir.join(PROGRAM)).map_err(|e| format!("{PROGRAM}: {e}"))?;
     // Only what is ours: the user may have picked a folder with other things in it.
     FILES.iter().for_each(|f| _ = fs::remove_file(dir.join(f)));
     FOLDERS.iter().for_each(|f| _ = fs::remove_dir_all(dir.join(f)));
-    [NAME, ENGLISH].iter().flat_map(|n| shortcuts(n)).for_each(|s| _ = fs::remove_file(s));
+    shortcuts(NAME).iter().for_each(|s| _ = fs::remove_file(s));
     let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, KEY) };
     Ok(())
 }
@@ -270,6 +293,25 @@ pub fn vanish() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_version_keeps_its_settings() {
+        let dir = std::env::temp_dir().join(format!("ods-names-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let put = |name: &str, text: &str| fs::write(dir.join(name), text).unwrap();
+        let get = |name: &str| fs::read_to_string(dir.join(name)).ok();
+        for (name, text) in [(OLD_PROGRAM, "x"), (OLD_SETTINGS, "mine"), ("recorder.log", "log")] {
+            put(name, text);
+        }
+        copy_old(&dir).unwrap();
+        assert_eq!([SETTINGS, OLD_SETTINGS, OLD_PROGRAM].map(get), ["mine", "mine", "x"].map(|t| Some(t.into())));
+        remove_old(&dir);
+        // The next update finds nothing old, and leaves the settings alone.
+        copy_old(&dir).unwrap();
+        remove_old(&dir);
+        assert_eq!([SETTINGS, "ods.log", OLD_PROGRAM, OLD_SETTINGS].map(get), [Some("mine".into()), Some("log".into()), None, None]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn keeps_other_settings() {

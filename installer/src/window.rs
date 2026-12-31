@@ -118,7 +118,7 @@ impl Window {
             let b = r.bottom(52.0);
             w.button(act, b, text, back, ink);
         };
-        let title = if self.remove { "إزالة المسجل" } else { "تثبيت المسجل" };
+        let title = if self.remove { "إزالة ODS" } else { "تثبيت ODS" };
         let mut head = r.top(38.0);
         head.left(100.0);
         self.s.canvas.text(head, title, font(26.0).heavy(), Side::Right, TEXT);
@@ -130,7 +130,7 @@ impl Window {
         match &self.stage {
             Stage::Ask if self.remove => {
                 note(self, r, "ينحذف البرنامج وإعداداته، والتعديلات اللي ما صدّرتها من المحرر. مقاطعك وتسجيلاتك تبقى مكانها.", TEXT);
-                big(self, &mut r, Act::Go, "احذف المسجل", RED, rgb(0xffffff));
+                big(self, &mut r, Act::Go, "احذف ODS", RED, rgb(0xffffff));
             }
             Stage::Ask => {
                 let (program, clips) = (self.plan.program.display().to_string(), self.plan.clips.display().to_string());
@@ -159,15 +159,15 @@ impl Window {
             }
             Stage::Done => {
                 let text = if self.remove {
-                    "انحذف المسجل. مقاطعك باقية مكانها."
+                    "انحذف ODS. مقاطعك باقية مكانها."
                 } else {
-                    "تثبّت. تلقاه في قائمة ابدأ باسم \"المسجل\"، وأيقونته تصير جنب الساعة وهو شغال."
+                    "تثبّت. تلقاه في قائمة ابدأ باسم ODS، وأيقونته تصير جنب الساعة وهو شغال."
                 };
                 note(self, r, text, TEXT);
                 big(self, &mut r, Act::Close, "سكّر", RAISED, TEXT);
                 if !self.remove {
                     r.bottom(12.0);
-                    big(self, &mut r, Act::Launch, "شغّل المسجل", ACCENT, INK);
+                    big(self, &mut r, Act::Launch, "شغّل ODS", ACCENT, INK);
                 }
             }
             Stage::Failed(e) => {
@@ -200,7 +200,7 @@ fn act(hwnd: HWND, act: Act) {
         Act::Program => {
             if let Some(p) = pick(hwnd) {
                 // A folder of its own, so the files do not mix with others.
-                with(|w| w.plan.program = if p.ends_with("Recorder") { p } else { p.join("Recorder") });
+                with(|w| w.plan.program = if p.ends_with("ODS") { p } else { p.join("ODS") });
             }
         }
         Act::Clips => {
@@ -216,7 +216,7 @@ fn act(hwnd: HWND, act: Act) {
                 w.plan.english
             });
             lang::set(english == Some(true));
-            let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(tr("تثبيت المسجل"))) };
+            let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(tr("تثبيت ODS"))) };
         }
         Act::Go => {
             let Some((plan, remove)) = with(|w| {
@@ -332,7 +332,7 @@ pub fn run(plan: Plan, remove: bool) -> Result<()> {
         AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), dpi)?;
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let (x, y) = ((GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2);
-        let title = &HSTRING::from(tr(if remove { "إزالة المسجل" } else { "تثبيت المسجل" }));
+        let title = &HSTRING::from(tr(if remove { "إزالة ODS" } else { "تثبيت ODS" }));
         let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), w!("recorder-setup"), title, style, x, y, w, h, None, None, Some(instance), None)?;
         let (dark, back) = (BOOL(1), 0x1b1415u32);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);

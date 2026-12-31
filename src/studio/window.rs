@@ -1,10 +1,11 @@
 //! The window of another program, or a whole screen, as a picture for the layers.
 use crate::record::audio::processes;
-use crate::record::screens::{Screen, compositor, screens};
+use crate::record::hdr::{self, Light, Tone};
+use crate::record::screens::{CHANGES, Screen, compositor, screens};
+use std::sync::atomic::Ordering::Relaxed;
 use windows::Foundation::TimeSpan;
 use windows::Graphics::Capture::*;
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
-use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D11::*;
@@ -23,17 +24,20 @@ pub fn screen(name: &str) -> Option<Screen> {
     screens().into_iter().nth(at)
 }
 
-const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
-
 pub struct Window {
     /// Nothing for a screen.
     hwnd: Option<HWND>,
     device: IDirect3DDevice,
+    /// Of a screen in HDR.
+    // shortcut: a game in HDR as a window of its own is cut off at ordinary white; choose its screen instead.
+    light: Option<Light>,
+    tone: Option<Tone>,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     size: SizeInt32,
-    /// Who drew the desktop as it began.
+    /// Who drew the desktop as it began, and the number of changes to the screens before.
     compositor: Option<u32>,
+    changes: u32,
     /// The newest picture. The pool does not use its texture again while this is here.
     frame: Option<Direct3D11CaptureFrame>,
 }
@@ -60,31 +64,34 @@ fn find(exe: &str) -> Option<HWND> {
 impl Window {
     pub fn open(device: &ID3D11Device, name: &str) -> Result<Window> {
         let missing = || Error::new(E_INVALIDARG, "no such window");
-        let compositor = compositor();
+        let (compositor, changes) = (compositor(), CHANGES.load(Relaxed));
         unsafe {
             let make = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-            let (item, hwnd): (GraphicsCaptureItem, _) = if name.starts_with(SCREEN) {
+            let (item, hwnd, light): (GraphicsCaptureItem, _, _) = if name.starts_with(SCREEN) {
                 let monitor = screen(name).ok_or_else(missing)?.monitor;
-                (make.CreateForMonitor(HMONITOR(monitor as _))?, None)
+                (make.CreateForMonitor(HMONITOR(monitor as _))?, None, hdr::light(monitor))
             } else {
                 let hwnd = find(name).ok_or_else(missing)?;
-                (make.CreateForWindow(hwnd)?, Some(hwnd))
+                (make.CreateForWindow(hwnd)?, Some(hwnd), None)
             };
+            let on = device;
             let device: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)?.cast()?;
             let size = item.Size()?;
-            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, FORMAT, 3, size)?;
+            let tone = light.map(|l| Tone::new(on, (size.Width as u32, size.Height as u32), l)).transpose()?;
+            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, hdr::format(light), 3, size)?;
             let session = pool.CreateCaptureSession(&item)?;
             session.SetIsBorderRequired(false)?;
             session.SetIsCursorCaptureEnabled(false)?;
             session.SetMinUpdateInterval(TimeSpan { Duration: 300_000 })?;
             session.StartCapture()?;
-            Ok(Window { hwnd, device, pool, session, size, compositor, frame: None })
+            Ok(Window { hwnd, device, light, tone, pool, session, size, compositor, changes, frame: None })
         }
     }
 
     /// Whether the window is still there and has a picture, which a minimised one does not.
     pub fn there(&self) -> bool {
-        let same = compositor().is_none_or(|c| self.compositor == Some(c));
+        let same =
+            compositor().is_none_or(|c| self.compositor == Some(c)) && (self.hwnd.is_some() || self.changes == CHANGES.load(Relaxed));
         same && self.hwnd.is_none_or(|h| unsafe { IsWindow(Some(h)).as_bool() && !IsIconic(h).as_bool() })
     }
 
@@ -101,10 +108,14 @@ impl Window {
         if size != self.size && size.Width > 0 && size.Height > 0 {
             self.size = size;
             let _ = f.Close();
-            let _ = self.pool.Recreate(&self.device, FORMAT, 3, size);
+            let _ = self.pool.Recreate(&self.device, hdr::format(self.light), 3, size);
             return None;
         }
-        let texture = unsafe { f.Surface().ok()?.cast::<IDirect3DDxgiInterfaceAccess>().ok()?.GetInterface().ok() };
+        let texture = unsafe { f.Surface().ok()?.cast::<IDirect3DDxgiInterfaceAccess>().ok()?.GetInterface().ok()? };
+        let texture = match &self.tone {
+            Some(t) => t.ordinary(&texture).ok(),
+            None => Some(texture),
+        };
         if let Some(old) = self.frame.replace(f) {
             let _ = old.Close();
         }

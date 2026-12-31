@@ -143,8 +143,8 @@ impl Ui {
         }
         r.right(10.0);
         let name = font(17.0).heavy();
-        let w = self.g().width("المسجل", name);
-        self.label(r.right(w + 4.0), "المسجل", name, th.text);
+        let w = self.g().width("ODS", name);
+        self.label(r.right(w + 4.0), "ODS", name, th.text);
         r.right(26.0);
 
         let recording = self.state.screens.iter().filter(|s| s.recording.is_some()).count();

@@ -21,7 +21,7 @@ use lang::tr;
 use record::audio::{self, now};
 use record::capture::Capture;
 use record::mp4;
-use record::screens::{screens, taken_over};
+use record::screens::{CHANGES, screens, taken_over};
 use record::store::{self, Event};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -58,7 +58,7 @@ const GAME_CHECK: u32 = 2000;
 /// A screen that wakes or changes its mode cannot be captured for a moment. After this many failures
 /// in a row it is something else: the user hears of it, and the next tries take their time.
 const TRIES: u32 = 6;
-pub const SETTINGS: &str = "recorder.ini";
+pub const SETTINGS: &str = "ods.ini";
 const MENU_FOLDER: usize = 100;
 const MENU_WINDOW: usize = 101;
 const MENU_EXIT: usize = 102;
@@ -602,7 +602,7 @@ impl App {
         } else if kept {
             say!("يحفظ {}", "Keeping the {}", pages::last(self.cfg.replay_seconds))
         } else {
-            tr("المسجل جاهز").to_string()
+            tr("ODS جاهز").to_string()
         };
         let mut n = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -628,7 +628,7 @@ impl App {
         put(&mut n.szTip, &tip);
         if let Some(text) = balloon {
             n.uFlags |= NIF_INFO;
-            put(&mut n.szInfoTitle, tr("المسجل"));
+            put(&mut n.szInfoTitle, "ODS");
             put(&mut n.szInfo, text);
         }
         let _ = unsafe { Shell_NotifyIconW(action, &n) };
@@ -638,7 +638,7 @@ impl App {
     fn menu(&self) -> Result<HMENU> {
         unsafe {
             let m = CreatePopupMenu()?;
-            AppendMenuW(m, MF_STRING, MENU_WINDOW, &HSTRING::from(tr("افتح المسجل")))?;
+            AppendMenuW(m, MF_STRING, MENU_WINDOW, &HSTRING::from(tr("افتح ODS")))?;
             let _ = SetMenuDefaultItem(m, MENU_WINDOW as u32, 0);
             let list = screens();
             let key = |k: Option<&Key>| k.map(|k| format!("\t{}", k.shown())).unwrap_or_default();
@@ -823,7 +823,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                     app.look(hwnd, false);
                 }
                 let dark = DARK.load(Relaxed);
-                if std::mem::replace(&mut app.dark, dark) != dark || app.paused.is_some_and(|t| now() > t) {
+                let turned = std::mem::replace(&mut app.dark, dark) != dark;
+                if turned && !dark {
+                    log(&format!("screens now: {}", journal::describe(&screens())));
+                    CHANGES.fetch_add(1, Relaxed);
+                }
+                if turned || app.paused.is_some_and(|t| now() > t) {
                     app.follow(hwnd);
                 }
                 ui::step_aside();
@@ -832,7 +837,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             // The taskbar started after us (at logon) or restarted, and has lost the icon.
             m if m == TASKBAR.get() => app.tray(hwnd, NIM_ADD, None),
             WM_DISPLAYCHANGE => {
-                log(&format!("screens changed: {}", journal::describe(&screens())));
+                // Dark screens may come and go every few seconds, for hours.
+                if !DARK.load(Relaxed) {
+                    log(&format!("screens changed: {}", journal::describe(&screens())));
+                    CHANGES.fetch_add(1, Relaxed);
+                }
                 app.follow(hwnd);
                 ui::push(app);
             }
@@ -876,7 +885,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
 
 fn fail(text: &str) -> ! {
     log(text);
-    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(tr("المسجل")), MB_ICONERROR) };
+    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("ODS"), MB_ICONERROR) };
     std::process::exit(1)
 }
 
@@ -894,7 +903,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let cfg = Config::load(&beside_program(SETTINGS))
-        .unwrap_or_else(|e| fail(&format!("خطأ في ملف الإعدادات recorder.ini\nError in the settings file recorder.ini:\n{e}")));
+        .unwrap_or_else(|e| fail(&format!("خطأ في ملف الإعدادات ods.ini\nError in the settings file ods.ini:\n{e}")));
     audio::set_route(&cfg.route, cfg.mic_volume);
     studio::set(&cfg);
     lang::set(cfg.english);

@@ -1,4 +1,4 @@
-//! Settings: `key = value` lines in recorder.ini next to the program. The window edits the same file.
+//! Settings: `key = value` lines in ods.ini next to the program. The window edits the same file.
 use crate::chime;
 use crate::studio::{self, Layer};
 use std::path::{Path, PathBuf};
@@ -328,7 +328,7 @@ fn videos() -> PathBuf {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            folder: videos().join("Recorder"),
+            folder: videos().join("ODS"),
             replay: Replay::Always,
             replay_seconds: 300,
             replay_screens: vec![1, 2],

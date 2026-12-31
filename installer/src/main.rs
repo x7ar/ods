@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 //! The installer, which is also the remover it leaves behind.
 //!
-//! RecorderSetup.exe [--silent] [--dir <program folder>] [--clips <recordings folder>] [--no-desktop] [--no-autostart] [--launch]
+//! ODSSetup.exe [--silent] [--dir <program folder>] [--clips <recordings folder>] [--no-desktop] [--no-autostart] [--launch]
 //! uninstall.exe --uninstall [--silent]
 //! installer.exe --pack <new installer> <file>...       (used by build.cmd)
 #[path = "../../src/ui/gfx.rs"]

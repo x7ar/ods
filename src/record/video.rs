@@ -4,7 +4,8 @@ use crate::config::{Codec, Config};
 use crate::record::audio::{self, Block, RATE, now};
 use crate::record::card::{self, Card};
 use crate::record::codec::Receiver;
-use crate::record::screens::compositor;
+use crate::record::hdr::{self, Light, Tone};
+use crate::record::screens::{CHANGES, compositor, screens, used};
 use crate::record::store::Cmd;
 use crate::studio::{self, hide::Watcher, paint::Stage, tape};
 use crate::ui::gfx::Rect;
@@ -17,7 +18,7 @@ use windows::Graphics::Capture::*;
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{E_FAIL, RECT};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_IGNORE;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -319,17 +320,44 @@ fn item(monitor: isize, stop: &Arc<AtomicBool>) -> Result<GraphicsCaptureItem> {
     Ok(item)
 }
 
-const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
+/// Notices when no pictures come although the user does something on the screen, whatever the reason.
+struct Quiet {
+    /// Seconds in which the user did something, since the last picture.
+    busy: u32,
+    /// How many of them are too many. Doubles each time, as the picture may really stand still.
+    patience: u32,
+    /// The next picture only comes because the capture is new.
+    anew: bool,
+}
+
+impl Quiet {
+    const NEW: Quiet = Quiet { busy: 0, patience: 10, anew: false };
+
+    /// Asked once a second. True when the capture should begin anew.
+    fn look(&mut self, pictures: bool, used: bool) -> bool {
+        if pictures && !std::mem::take(&mut self.anew) {
+            *self = Quiet::NEW;
+            return false;
+        }
+        self.busy += used as u32;
+        let stuck = self.busy >= self.patience;
+        if stuck {
+            *self = Quiet { busy: 0, patience: (self.patience * 2).min(640), anew: true };
+        }
+        stuck
+    }
+}
 
 /// Begins to take its pictures, `every` so often at most.
 fn begin(
     dev: &IDirect3DDevice,
     item: &GraphicsCaptureItem,
     size: SizeInt32,
+    format: DirectXPixelFormat,
     cursor: bool,
     every: i64,
 ) -> Result<(Direct3D11CaptureFramePool, GraphicsCaptureSession)> {
-    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(dev, FORMAT, BUFFERS, size)?;
+    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(dev, format, BUFFERS, size)?;
     let session = pool.CreateCaptureSession(item)?;
     session.SetIsBorderRequired(false)?;
     session.SetIsCursorCaptureEnabled(cursor)?;
@@ -362,12 +390,12 @@ fn capture(
     t0_tx: mpsc::Sender<i64>,
     blocks: mpsc::Receiver<Block>,
 ) -> Result<()> {
-    let Job { monitor, screen, rect, refresh, fps, codec, ref cfg, ref stop, ref key, ref out, .. } = *job;
+    let Job { mut monitor, screen, mut rect, refresh, fps, codec, ref cfg, ref stop, ref key, ref out, .. } = *job;
     let pressed = now();
     unsafe {
         crate::record::screens::raise_gpu_priority();
 
-        let mut drawn_by = compositor();
+        let mut drawn_by = (compositor(), CHANGES.load(Relaxed));
         let mut shown = item(monitor, stop)?;
         let mut size = shown.Size()?;
         let (w, h) = (size.Width as u32, size.Height as u32);
@@ -403,8 +431,17 @@ fn capture(
         // slack makes sure every tick below still finds a new frame.
         let step = SECOND / fps as i64;
         let every = (step - SECOND / refresh.max(1) as i64 - 5000).max(10_000);
-        let (mut pool, mut session) = begin(&dev, &shown, size, cfg.cursor, every)?;
+        let mut light = hdr::light(monitor);
+        let toned = |light: Option<Light>, size: SizeInt32| {
+            if let Some(l) = light {
+                crate::log(&format!("screen {screen}: in HDR, white at {:.0} of {:.0} nits", l.white * 80.0, l.peak * 80.0));
+            }
+            light.map(|l| Tone::new(&d, (size.Width as u32, size.Height as u32), l)).transpose()
+        };
+        let mut tone = toned(light, size)?;
+        let (mut pool, mut session) = begin(&dev, &shown, size, hdr::format(light), cfg.cursor, every)?;
         let mut next_check = 0;
+        let (mut came, mut quiet, mut failing) = (false, Quiet::NEW, false);
 
         let mut t0 = None;
         // The stream stores durations, not times, so a frame is only written once the next one shows
@@ -444,24 +481,51 @@ fn capture(
             std::thread::sleep(Duration::from_nanos((origin + tick * step - now()).max(0) as u64 * 100));
 
             let mut fresh = false;
-            if now() > next_check {
+            // Dark screens come and go, and show nothing.
+            if now() > next_check && !crate::DARK.load(Relaxed) {
                 next_check = now() + SECOND;
-                let by = compositor();
-                if by.is_some() && by != drawn_by {
+                let by = (compositor(), CHANGES.load(Relaxed));
+                let stuck = quiet.look(std::mem::take(&mut came), used(&rect));
+                let relit = hdr::light(monitor) != light;
+                if stuck || relit || by.0.is_some() && by != drawn_by {
                     // Only the source of the pictures is new: the last minutes and the recording go on.
-                    match item(monitor, stop).and_then(|i| Ok((begin(&dev, &i, size, cfg.cursor, every)?, i))) {
+                    let anew = || -> Result<_> {
+                        // Windows may know the same screen under another number by now.
+                        let s = screens().into_iter().nth(screen as usize - 1).ok_or(Error::new(E_FAIL, "no such screen"))?;
+                        let (light, i) = (hdr::light(s.monitor), item(s.monitor, stop)?);
+                        Ok((
+                            begin(&dev, &i, size, hdr::format(light), cfg.cursor, every)?,
+                            i,
+                            (s.monitor, s.rect),
+                            light,
+                            toned(light, size)?,
+                        ))
+                    };
+                    match anew() {
                         Ok(new) => {
                             let _ = (plain.take().map(|f| f.Close()), session.Close(), pool.Close());
-                            ((pool, session), shown) = new;
-                            drawn_by = by;
-                            crate::log(&format!("screen {screen}: Windows began to draw the desktop anew, and so did the capture"));
+                            ((pool, session), shown, (monitor, rect), light, tone) = new;
+                            let why = match stuck {
+                                true => "no pictures came although the screen is used",
+                                false if by.0 != drawn_by.0 => "Windows began to draw the desktop anew",
+                                false if by != drawn_by => "the screens changed or were off",
+                                false => "its HDR or brightness changed",
+                            };
+                            (drawn_by, failing) = (by, false);
+                            crate::log(&format!("screen {screen}: captured anew, as {why}"));
                         }
-                        Err(e) => crate::log(&format!("screen {screen}: not captured anew yet: {}", e.message())),
+                        // Tried every second, but told once.
+                        Err(e) => {
+                            if !std::mem::replace(&mut failing, true) {
+                                crate::log(&format!("screen {screen}: not captured anew yet: {}", e.message()));
+                            }
+                        }
                     }
                 }
             }
             let mut frame: Option<Direct3D11CaptureFrame> = None;
             while let Ok(f) = pool.TryGetNextFrame() {
+                came = true;
                 if let Some(old) = frame.replace(f) {
                     old.Close()?;
                 }
@@ -485,7 +549,8 @@ fn capture(
                     // add black bars if a different aspect ratio ever matters.
                     size = now_size;
                     f.Close()?;
-                    pool.Recreate(&dev, FORMAT, BUFFERS, size)?;
+                    pool.Recreate(&dev, hdr::format(light), BUFFERS, size)?;
+                    tone = toned(light, size)?;
                     converter = Converter::new(&d, &c, size, picture_size, fps)?;
                     stage = None;
                 } else {
@@ -501,6 +566,9 @@ fn capture(
             if let Some(f) = plain.as_ref().filter(|_| fresh || layers.iter().any(|l| l.moves())) {
                 if let Ok(sample) = writer.frames.AllocateSample() {
                     let mut from: ID3D11Texture2D = f.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()?;
+                    if let Some(t) = &tone {
+                        from = t.ordinary(&from)?;
+                    }
                     if layers.is_empty() && covers.is_empty() {
                         stage = None;
                     } else {
@@ -602,5 +670,25 @@ fn capture(
             p.Finalize()?;
         }
         writer.sink.Finalize()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notices_that_pictures_stopped() {
+        let mut q = Quiet::NEW;
+        let mut seconds = |pictures: bool, used: bool, n: u32| (1..=n).filter(|_| q.look(pictures, used)).count();
+        // A still screen that nobody touches, and one that shows what the user does.
+        assert_eq!((seconds(false, false, 5000), seconds(true, true, 5000)), (0, 0));
+        assert_eq!((seconds(false, true, 9), seconds(false, true, 1)), (0, 1));
+        // The one picture of the new capture does not mean that it helped: 20, 40 and 80 seconds.
+        assert_eq!((seconds(true, true, 1), seconds(false, true, 19), seconds(false, true, 120)), (0, 1, 2));
+        // It works again, so the next time is noticed as soon as the first.
+        assert_eq!((seconds(true, true, 2), seconds(false, true, 10)), (0, 1));
+        // A picture that really stands still costs only a few new captures an hour.
+        assert!(seconds(false, true, 100_000) < 170);
     }
 }

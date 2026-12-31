@@ -11,7 +11,7 @@ use windows::core::*;
 /// Where the project lives: "owner/name".
 pub const PROJECT: &str = "x7ar/ods";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const INSTALLER: &str = "RecorderSetup.exe";
+const INSTALLER: &str = "ODSSetup.exe";
 /// Far more than an installer needs, and little enough to hold in memory.
 const MOST: usize = 500_000_000;
 
@@ -74,7 +74,7 @@ fn get(url: &str, mut progress: impl FnMut(usize)) -> std::result::Result<Vec<u8
     let path = format!("/{path}");
     let mut work = || -> Result<(u32, Vec<u8>)> {
         unsafe {
-            let session = Handle::new(WinHttpOpen(w!("Recorder"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
+            let session = Handle::new(WinHttpOpen(w!("ODS"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
             WinHttpSetTimeouts(session.0, 15_000, 15_000, 30_000, 30_000)?;
             let server = Handle::new(WinHttpConnect(session.0, &HSTRING::from(host), 443, 0))?;
             let none = std::ptr::null();

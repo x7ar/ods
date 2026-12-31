@@ -3,7 +3,9 @@
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
-const TASK: &str = "Recorder autostart";
+const TASK: &str = "ODS autostart";
+/// Its name up to 1.8.0.
+const OLD: &str = "Recorder autostart";
 const LIST: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -18,7 +20,10 @@ fn run(program: &str, args: &[&str]) -> Result<(), String> {
 
 pub fn set(on: bool) -> Result<(), String> {
     // Only one of the two may stay. Usually this one is not there, which is no failure.
-    let _ = run("reg", &["delete", LIST, "/v", TASK, "/f"]);
+    for name in [TASK, OLD] {
+        let _ = run("reg", &["delete", LIST, "/v", name, "/f"]);
+    }
+    let _ = schtasks(&["/Delete", "/TN", OLD, "/F"]);
     if !on {
         // Already gone is what we want, so only a task that is still there counts as a failure.
         return schtasks(&["/Delete", "/TN", TASK, "/F"])
@@ -27,7 +32,7 @@ pub fn set(on: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let env = |k| std::env::var(k).unwrap_or_default();
     let xml = task(&exe.to_string_lossy(), &format!("{}\\{}", env("USERDOMAIN"), env("USERNAME")));
-    let file = std::env::temp_dir().join("recorder-task.xml");
+    let file = std::env::temp_dir().join("ods-task.xml");
     let bytes: Vec<u8> = format!("\u{feff}{xml}").encode_utf16().flat_map(u16::to_le_bytes).collect();
     std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
     let done = schtasks(&["/Create", "/TN", TASK, "/XML", &file.to_string_lossy(), "/F"]);
